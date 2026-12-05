@@ -1,28 +1,13 @@
 #!/usr/bin/env python3
 """remote-ws MCP stdio protocol, tool registry and compatibility entry points."""
-import concurrent.futures
 import json
 import os
-import subprocess
 import sys
 import threading
-import uuid
 
-import local_connection
-import file_tools
-import job_tools
-import guide_tools
-import text_tools
-import project_tools
-from remote_ws import commands, config, transport, write_guard
-from remote_ws.validation import ToolError
-from remote_ws.transport import (
-    CONNECT_SCRIPT, HOST_PREFIX, MAX_OUTPUT, LimitedText, bounded_run,
-    connect_cmd, fmt_result, not_connected_hint, truncate,
-)
-from remote_ws.commands import (
-    DEFAULTS, GPU_SCRIPT, NAME_RE, conf, confirm_text, default_server,
-    env_prelude, find_write_violations, qpath, remote_dir, resolve_server,
+from remote_ws.schemas import (
+    ALL_TOOL_SPECS, CWD_ARG, ENV_ARG, GPU_ARG, S, SERVER_ARG, VERBOSE_ARG,
+    compact_schema, tool_schema,
 )
 
 SERVER_NAME = "remote-ws"
@@ -44,80 +29,178 @@ TOOL_ANNOTATIONS = {
     "download_control": WRITE_ANNOTATIONS,
 }
 
+_RUNTIME_LOCK = threading.Lock()
+_RUNTIME_LOADED = False
+_LAZY_EXPORTS = frozenset({
+    "subprocess", "uuid", "local_connection", "file_tools", "job_tools", "guide_tools",
+    "text_tools", "project_tools", "commands", "config", "transport",
+    "write_guard", "ToolError",
+    "CONNECT_SCRIPT", "HOST_PREFIX", "MAX_OUTPUT", "LimitedText", "bounded_run",
+    "connect_cmd", "fmt_result", "not_connected_hint", "truncate",
+    "DEFAULTS", "GPU_SCRIPT", "NAME_RE", "conf", "confirm_text", "default_server",
+    "env_prelude", "find_write_violations", "qpath", "remote_dir", "resolve_server",
+})
+
+
+def _load_runtime():
+    global _RUNTIME_LOADED
+    if _RUNTIME_LOADED:
+        return
+    with _RUNTIME_LOCK:
+        if _RUNTIME_LOADED:
+            return
+        import subprocess as _subprocess
+        import uuid as _uuid
+        import local_connection as _local_connection
+        import file_tools as _file_tools
+        import job_tools as _job_tools
+        import guide_tools as _guide_tools
+        import text_tools as _text_tools
+        import project_tools as _project_tools
+        from remote_ws import (
+            commands as _commands,
+            config as _config,
+            transport as _transport,
+            write_guard as _write_guard,
+        )
+        from remote_ws.validation import ToolError as _ToolError
+        globals().update({
+            "subprocess": _subprocess,
+            "uuid": _uuid,
+            "local_connection": _local_connection,
+            "file_tools": _file_tools,
+            "job_tools": _job_tools,
+            "guide_tools": _guide_tools,
+            "text_tools": _text_tools,
+            "project_tools": _project_tools,
+            "commands": _commands,
+            "config": _config,
+            "transport": _transport,
+            "write_guard": _write_guard,
+            "ToolError": _ToolError,
+            "CONNECT_SCRIPT": _transport.CONNECT_SCRIPT,
+            "HOST_PREFIX": _transport.HOST_PREFIX,
+            "MAX_OUTPUT": _transport.MAX_OUTPUT,
+            "LimitedText": _transport.LimitedText,
+            "bounded_run": _transport.bounded_run,
+            "connect_cmd": _transport.connect_cmd,
+            "fmt_result": _transport.fmt_result,
+            "not_connected_hint": _transport.not_connected_hint,
+            "truncate": _transport.truncate,
+            "DEFAULTS": _commands.DEFAULTS,
+            "GPU_SCRIPT": _commands.GPU_SCRIPT,
+            "NAME_RE": _commands.NAME_RE,
+            "conf": _commands.conf,
+            "confirm_text": _commands.confirm_text,
+            "default_server": _commands.default_server,
+            "env_prelude": _commands.env_prelude,
+            "find_write_violations": _commands.find_write_violations,
+            "qpath": _commands.qpath,
+            "remote_dir": _commands.remote_dir,
+            "resolve_server": _commands.resolve_server,
+        })
+        _RUNTIME_LOADED = True
+
+
+def __getattr__(name):
+    if name in _LAZY_EXPORTS:
+        _load_runtime()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 def servers():
+    _load_runtime()
     return local_connection.configured_servers()
 
 
 def ssh_params(host):
+    _load_runtime()
     return local_connection.ssh_params(host)
 
 
 def connected(host):
+    _load_runtime()
     return local_connection.is_connected(host)
 
 
 def ssh_run(name, script, timeout, max_output_chars=None):
+    _load_runtime()
     return transport.ssh_run(name, script, timeout, max_output_chars=max_output_chars)
 
 
 def t_exec(args):
+    _load_runtime()
     return commands.t_exec(args, run=ssh_run)
 
 
 def t_gpus(args):
+    _load_runtime()
     return commands.t_gpus(args, run=ssh_run)
 
 
 def t_conda_envs(args):
+    _load_runtime()
     return commands.t_conda_envs(args, run=ssh_run)
 
 
 def t_resource_query(args):
+    _load_runtime()
     return commands.t_resource_query(args, run=ssh_run)
 
 
 def checked_project(value, required=False):
+    _load_runtime()
     return job_tools.checked_project(value, required=required)
 
 
 def log_dir(project, context=None):
+    _load_runtime()
     return job_tools.log_dir(project, context=context)
 
 
 def t_run_background(args):
+    _load_runtime()
     return job_tools.t_run_background(args, run=ssh_run)
 
 
 def list_jobs(name, limit=5, project=None, context=None):
+    _load_runtime()
     return job_tools.list_jobs(name, limit, project, context)
 
 
 def find_job(name, job, project=None, unique=False, context=None):
+    _load_runtime()
     return job_tools.find_job(name, job, project, unique, context)
 
 
 def t_jobs(args):
+    _load_runtime()
     return job_tools.t_jobs(args)
 
 
 def t_tail_log(args):
+    _load_runtime()
     return job_tools.t_tail_log(args)
 
 
 def t_job_query(args):
+    _load_runtime()
     return job_tools.t_job_query(args)
 
 
 def t_stop_job(args):
+    _load_runtime()
     return job_tools.t_stop_job(args)
 
 
 def t_init_project(args):
+    _load_runtime()
     return project_tools.t_init_project(args, run=ssh_run)
 
 
 def t_connect(args):
+    _load_runtime()
     wait = file_tools.integer(args, 'wait_sec', 0, 0, 120)
     name, host = resolve_server(args.get("server"))
     if connected(host):
@@ -133,6 +216,7 @@ def t_connect(args):
 
 
 def t_diagnose(args):
+    _load_runtime()
     name, _ = resolve_server(args.get("server"))
     timeout = max(1, min(int(args.get("timeout_sec") or 3), 10))
     report = local_connection.diagnose(name, timeout=timeout)
@@ -141,6 +225,7 @@ def t_diagnose(args):
 
 
 def t_status(args):
+    _load_runtime()
     verbose = file_tools.verbosity(args)
     all_servers = args.get('all', False)
     if type(all_servers) is not bool:
@@ -192,6 +277,7 @@ def t_status(args):
 
 
 def t_connection_query(args):
+    _load_runtime()
     if not isinstance(args, dict):
         raise ToolError("arguments 必须是对象")
     action = args.get('action')
@@ -208,61 +294,49 @@ def t_connection_query(args):
 
 
 def t_job_control(args):
+    _load_runtime()
     return job_tools.t_job_control(args, run=ssh_run)
 
 
-S = {"type": "string"}
-SERVER_ARG = S
-CWD_ARG = S
-ENV_ARG = S
-GPU_ARG = S
-VERBOSE_ARG = {"type": "boolean"}
+def t_file_query(args):
+    _load_runtime()
+    return file_tools.file_query(args)
 
 
-def tool_schema(properties, required):
-    return dict(type='object', properties=properties, required=required,
-                additionalProperties=False)
+def t_workspace_write(args):
+    _load_runtime()
+    return file_tools.workspace_write(args)
 
 
-TOOLS = [
-    ("connection_query", t_connection_query, "status 查本地连接状态；diagnose 无弹窗探测网络/认证故障。",
-     tool_schema(dict(action={'type': 'string', 'enum': ['status', 'diagnose']},
-                      server=S, all={'type': 'boolean'}, verbose=VERBOSE_ARG,
-                      timeout_sec={'type': 'integer'}), ['action'])),
-    ("exec", t_exec, "远端短 Bash（长任务用 job_control）；越界写须获准后同参 confirmed=true。",
-     tool_schema(dict(command=S, server=S, cwd=S, conda_env=S, gpus=S,
-                      timeout_sec={'type': 'integer'}, max_output_chars={'type': 'integer'},
-                      confirmed={'type': 'boolean'}), ['command'])),
-    ("job_query", t_job_query, "list 列项目任务；tail 游标续读日志（须 job）。",
-     tool_schema(dict(action={'type': 'string', 'enum': ['list', 'tail']},
-                      server=S, project=S, limit={'type': 'integer'}, verbose=VERBOSE_ARG,
-                      job=S, lines={'type': 'integer'}, cursor=S, max_chars={'type': 'integer'},
-                      query=S, errors={'type': 'boolean'}, context_lines={'type': 'integer'}), ['action'])),
-    ("job_control", t_job_control, "start 启后台任务（须 command/name）；stop 核实身份后停止（须 job）。",
-     tool_schema(dict(action={'type': 'string', 'enum': ['start', 'stop']},
-                      server=S, project=S, command=S, name=S, cwd=S, conda_env=S,
-                      gpus=S, confirmed={'type': 'boolean'}, job=S,
-                      force={'type': 'boolean'}), ['action'])),
-    ("resource_query", t_resource_query, "gpus 查空闲卡；conda 列环境（details=true 查版本，指定 name 测 CUDA）。",
-     tool_schema(dict(resource={'type': 'string', 'enum': ['gpus', 'conda']},
-                      server=S, name=S, details={'type': 'boolean'}), ['resource'])),
-]
-def compact_schema(schema):
-    value = {key: item for key, item in schema.items()
-             if key in {'type', 'enum', 'required', 'additionalProperties'}}
-    if schema.get('type') == 'object':
-        value['properties'] = {key: compact_schema(item)
-                               for key, item in schema['properties'].items()}
-        value['additionalProperties'] = False
-    elif schema.get('type') == 'array':
-        value['items'] = compact_schema(schema['items'])
-    return value
+def t_download_query(args):
+    _load_runtime()
+    return file_tools.download_query(args)
 
 
-TOOLS.extend(file_tools.tools())
-TOOLS.extend(guide_tools.tools())
-TOOLS = [(name, handler, description, compact_schema(schema))
-         for name, handler, description, schema in TOOLS]
+def t_download_control(args):
+    _load_runtime()
+    return file_tools.download_control(args)
+
+
+def t_get_guide(args):
+    _load_runtime()
+    return guide_tools.get_guide(args)
+
+
+_TOOL_HANDLERS = {
+    "connection_query": t_connection_query,
+    "exec": t_exec,
+    "job_query": t_job_query,
+    "job_control": t_job_control,
+    "resource_query": t_resource_query,
+    "file_query": t_file_query,
+    "workspace_write": t_workspace_write,
+    "download_query": t_download_query,
+    "download_control": t_download_control,
+    "get_guide": t_get_guide,
+}
+TOOLS = [(name, _TOOL_HANDLERS[name], description, schema)
+         for name, description, schema in ALL_TOOL_SPECS]
 TOOL_MAP = {name: fn for name, fn, _, _ in TOOLS}
 
 
@@ -301,6 +375,7 @@ def handle(req):
         fn = TOOL_MAP.get(name)
         if not fn:
             raise LookupError(f"unknown tool: {name}")
+        _load_runtime()
         try:
             arguments = params.get('arguments', {})
             if not isinstance(arguments, dict):
@@ -363,6 +438,7 @@ def _start_keepalive_thread(interval, stop_event):
     def loop():
         while not stop_event.wait(interval):
             try:
+                _load_runtime()
                 local_connection.keepalive_active_sessions()
             except Exception:  # noqa: BLE001
                 pass
@@ -395,7 +471,8 @@ def main():
                 _dispatch_request(req)
             else:
                 if executor is None:
-                    executor = concurrent.futures.ThreadPoolExecutor(
+                    import concurrent.futures as _futures
+                    executor = _futures.ThreadPoolExecutor(
                         max_workers=MAX_CONCURRENT_REQUESTS,
                         thread_name_prefix="remote-ws-rpc",
                     )

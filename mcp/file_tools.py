@@ -21,6 +21,7 @@ from pathlib import Path
 
 import local_connection as connection
 from remote_ws import config, downloads, download_stream, paths, transport
+from remote_ws.schemas import FILE_TOOL_SPECS
 from remote_ws.sources.files import FILE_OPERATION_SOURCE, REMOTE_SOURCE
 from remote_ws.validation import FileToolError
 
@@ -232,37 +233,10 @@ def workspace_write(args):
 
 
 def tools():
-    string = {'type': 'string'}
-    integer = {'type': 'integer'}
-    boolean = {'type': 'boolean'}
-
-    def schema(properties, required):
-        return dict(type='object', properties=properties, required=required, additionalProperties=False)
-
-    return [
-        ('file_query', file_query, 'list 列目录；read 读行段；search 字面搜（须 query，可 files_only）；project 索引或批读。',
-         schema(dict(action={'type':'string','enum':['list','read','search','project']},
-                     path=string, server=string, offset=integer, limit=integer,
-                     start_line=integer, max_lines=integer,
-                     ranges={'type':'array','items':schema(dict(start_line=integer,max_lines=integer), ['start_line','max_lines'])},
-                     max_chars=integer, compact=boolean, query=string, file_glob=string,
-                     context_lines=integer, case_sensitive=boolean, include_sha256=boolean,
-                     files_only=boolean,
-                     files={'type':'array','items':schema(dict(path=string,start_line=integer,max_lines=integer), ['path'])},
-                     depth=integer), ['action','path'])),
-        ('workspace_write', workspace_write, 'edit 按 SHA-256 原子替换；create 原子新建（不覆盖）；init 建项目目录。',
-         schema(dict(action={'type':'string','enum':['edit','create','init']}, path=string, server=string,
-                     expected_sha256=string,
-                     edits={'type':'array','items':schema(dict(old_text=string,new_text=string), ['old_text','new_text'])},
-                     include_diff=boolean, max_chars=integer,
-                     content=string, create_parents=boolean, executable=boolean,
-                     project=string), ['action'])),
-        ('download_query', download_query, 'list 查下载池；status 查进度（须 task_id，仅 completed 完成）。',
-         schema(dict(action={'type':'string','enum':['list','status']},
-                     state={'type':'string','enum':sorted(ACTIVE | {'completed','cancelled','interrupted'})},
-                     offset=integer, limit=integer, task_id=string, wait_sec=integer,
-                     verbose=boolean, verify_local=boolean), ['action'])),
-        ('download_control', download_control, 'start 启后台下载（须 remote_path）；cancel/resume 控完整 task_id。',
-         schema(dict(action={'type':'string','enum':['start','cancel','resume']},
-                     remote_path=string, server=string, local_path=string, task_id=string), ['action'])),
-    ]
+    handlers = {
+        'file_query': file_query,
+        'workspace_write': workspace_write,
+        'download_query': download_query,
+        'download_control': download_control,
+    }
+    return [(name, handlers[name], description, schema) for name, description, schema in FILE_TOOL_SPECS]

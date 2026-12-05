@@ -54,6 +54,30 @@ class McpConcurrencyAndAnnotationsTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return value
 
+    def test_handshake_and_tools_list_avoid_eager_runtime_imports(self):
+        self.assertFalse(self.entry._RUNTIME_LOADED)
+        for mod_name in ('local_connection', 'file_tools', 'job_tools', 'guide_tools',
+                         'text_tools', 'project_tools', 'remote_ws.commands', 'remote_ws.transport'):
+            self.assertNotIn(mod_name, sys.modules)
+        init_res = self.entry.handle({'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}})
+        self.assertEqual(init_res['serverInfo']['name'], 'remote-ws')
+        tools_res = self.entry.handle({'method': 'tools/list'})
+        self.assertEqual(len(tools_res['tools']), 10)
+        self.assertFalse(self.entry._RUNTIME_LOADED)
+        for mod_name in ('local_connection', 'file_tools', 'job_tools', 'guide_tools',
+                         'text_tools', 'project_tools', 'remote_ws.commands', 'remote_ws.transport'):
+            self.assertNotIn(mod_name, sys.modules)
+
+        # Schema metadata stays synchronized with runtime modules once loaded
+        schemas = importlib.import_module('remote_ws.schemas')
+        guides = importlib.import_module('guide_tools')
+        files = importlib.import_module('file_tools')
+        self.assertEqual(set(schemas.GUIDE_TOPICS), guides.TOPICS)
+        self.assertEqual(
+            schemas.DOWNLOAD_STATES,
+            sorted(files.ACTIVE | {'completed', 'cancelled', 'interrupted'}),
+        )
+
     def test_all_ten_tools_expose_mcp_standard_annotations(self):
         tools = self.entry.handle({'method': 'tools/list'})['tools']
         self.assertEqual(len(tools), 10)

@@ -126,6 +126,7 @@ def build_mcp_config(
     socket_scope: str,
     python_command: str | None = None,
     keepalive_sec: int = 300,
+    entry_script: str = "${PLUGIN_ROOT}/mcp/remote_ws_mcp.py",
 ) -> dict:
     if keepalive_sec < 0 or (0 < keepalive_sec < 30) or keepalive_sec > 3600:
         raise ValueError("keepalive_sec must be 0 (disabled) or between 30 and 3600")
@@ -138,7 +139,7 @@ def build_mcp_config(
         env["REMOTE_WS_KEEPALIVE_SEC"] = str(keepalive_sec)
     server_cfg = {
         "command": python_command or default_python_command(),
-        "args": ["-B", "-u", "${PLUGIN_ROOT}/mcp/remote_ws_mcp.py"],
+        "args": ["-B", "-u", entry_script],
     }
     if env:
         server_cfg["env"] = env
@@ -277,6 +278,28 @@ def verify_bundle(bundle_dir: Path, include_hook: bool) -> dict:
     }
 
 
+def _write_project_template(staging: Path, target_bundle: Path, template_mcp_cfg: dict) -> int:
+    tpl_plugin = staging / "template" / ".agents" / "plugins" / "remote-ws"
+    tpl_plugin.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for rel in (
+        "plugin.json",
+        "rules/AGENTS.md",
+        "skills/remote-ws/SKILL.md",
+        "skills/remote-ws/references/setup.md",
+    ):
+        src = PLUGIN_SRC / rel
+        dst = tpl_plugin / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied += 1
+    (tpl_plugin / "mcp_config.json").write_text(
+        json.dumps(template_mcp_cfg, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return copied + 1
+
+
 def export_plugin(
     output_dir: Path,
     *,
@@ -286,6 +309,7 @@ def export_plugin(
     include_hook: bool = False,
     keepalive_sec: int = 300,
     python_command: str | None = None,
+    include_project_template: bool = False,
     verify: bool = True,
 ) -> dict:
     resolved = output_dir.expanduser().resolve()
@@ -308,6 +332,17 @@ def export_plugin(
             json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        template_count = 0
+        if include_project_template:
+            tpl_cfg = build_mcp_config(
+                tool_profile=tool_profile,
+                wsl_gui=wsl_gui,
+                socket_scope=socket_scope,
+                python_command=python_command,
+                keepalive_sec=keepalive_sec,
+                entry_script=str(resolved / "mcp" / "remote_ws_mcp.py"),
+            )
+            template_count = _write_project_template(staging, resolved, tpl_cfg)
         _ensure_executable(staging)
         summary = verify_bundle(staging, include_hook=include_hook) if verify else {}
 
@@ -328,6 +363,7 @@ def export_plugin(
             "output": str(resolved),
             "runtimeFiles": runtime_count,
             "pluginFiles": shell_count + 1,
+            "templateFiles": template_count,
             "verified": verify,
             **summary,
         }
@@ -386,6 +422,12 @@ def parse_args(argv=None):
         default=None,
         help="Python executable for mcp_config.json (default: /usr/bin/python3 when available, to ensure os.pidfd_open).",
     )
+    parser.add_argument(
+        "--with-project-template",
+        action="store_true",
+        default=False,
+        help="Also emit template/.agents/plugins/remote-ws/ referencing the exported bundle's MCP entry.",
+    )
     parser.add_argument("--no-verify", dest="verify", action="store_false", default=True,
                         help="Skip post-export offline smoke verification.")
     return parser.parse_args(argv)
@@ -402,6 +444,7 @@ def main(argv=None) -> int:
         include_hook=args.include_hook,
         keepalive_sec=args.keepalive_sec,
         python_command=args.python_command,
+        include_project_template=args.with_project_template,
         verify=args.verify,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))

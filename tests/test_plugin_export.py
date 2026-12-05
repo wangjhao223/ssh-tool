@@ -96,6 +96,20 @@ class InitConfigAndPluginExportTests(unittest.TestCase):
         self.assertEqual(list(out_core.rglob('__pycache__')), [])
         self.assertEqual(list(out_lazy.rglob('__pycache__')), [])
 
+        out_tpl = self.base / 'staging-tpl'
+        res_tpl = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'scripts' / 'export-plugin.py'),
+             '--output', str(out_tpl), '--with-project-template'],
+            text=True, capture_output=True, timeout=20,
+        )
+        self.assertEqual(res_tpl.returncode, 0, res_tpl.stdout + res_tpl.stderr)
+        tpl_summary = json.loads(res_tpl.stdout)
+        self.assertEqual(tpl_summary['templateFiles'], 5)
+        tpl_root = out_tpl / 'template' / '.agents' / 'plugins' / 'remote-ws'
+        tpl_cfg = json.loads((tpl_root / 'mcp_config.json').read_text(encoding='utf-8'))['mcpServers']['ssh']
+        self.assertEqual(tpl_cfg['args'][-1], str(out_tpl.resolve() / 'mcp' / 'remote_ws_mcp.py'))
+        self.assertIn('冷启动竞态', (tpl_root / 'rules' / 'AGENTS.md').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

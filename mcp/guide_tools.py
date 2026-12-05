@@ -6,6 +6,7 @@ from pathlib import Path
 
 import file_tools
 from remote_ws import config
+from remote_ws.schemas import GUIDE_TOOL_SPECS
 
 TOPIC_DIR = Path(__file__).resolve().parents[1] / 'docs' / 'topics'
 TITLES = {
@@ -185,13 +186,4 @@ def get_guide(args):
 
 
 def tools():
-    return [('get_guide', get_guide,
-             '只读本地指南（无网络）；workspace 查配置，environment 查环境（verbose 展开）。',
-             {'type': 'object', 'properties': {
-                 'topic': {'type': 'string', 'enum': ['index', 'workspace'] + sorted(TOPICS), 'default': 'index'},
-                 'start_line': {'type': 'integer', 'minimum': 1, 'default': 1},
-                 'max_lines': {'type': 'integer', 'minimum': 1, 'maximum': 200, 'default': 80},
-                 'server': {'type': 'string', 'description': '仅 workspace/environment；省略时解析当前项目默认服务器'},
-                 'verbose': {'type': 'boolean', 'default': False,
-                             'description': '仅 workspace/environment；workspace 增加服务器清单/维护路径，environment 读取并拼接所选说明正文及路径'}},
-              'additionalProperties': False})]
+    return [(name, get_guide, description, schema) for name, description, schema in GUIDE_TOOL_SPECS]
