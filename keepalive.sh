@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# remote-ws 保活：检查并刷新默认服务器（每次实时读取 remote-ws.conf 的 DEFAULT_SERVER）的项目专用 ControlMaster 连接（ControlPath 与 MCP/scripts 一致）。
-# 检查用 BatchMode，绝不触发密码提示；连接正常时打开一个真实 ssh channel，刷新 8 小时保活计时。
+# remote-ws 保活：按 REMOTE_WS_SERVER / remote-ws.conf 的 DEFAULT_SERVER 解析默认服务器，刷新同工具各项目共享的 ControlMaster 连接（ControlPath 与 MCP/scripts 一致）。
+# 检查用 BatchMode，绝不触发密码提示；连接正常时打开一个真实 ssh channel，刷新 ControlPersist 空闲计时（期限取 SSH 配置）。
 # 日志只在状态变化或每天一条心跳时记录；断开时发桌面通知（Windows toast，4 小时最多一次）。
 # 用法:
 #   keepalive.sh            正常检查（cron 每小时调用）
-#   keepalive.sh --quiet    只检查刷新，不写日志不通知（Kimi SessionStart hook 用）
+#   keepalive.sh --quiet    只检查刷新，不写日志不通知（SessionStart hook 用）
 #   keepalive.sh --notify-test  发一条测试通知后退出
 #   keepalive.sh -h|--help  显示用法
 set -uo pipefail
 DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-CFG="$DIR/mcp/ssh_config"
-RUNTIME=$(python3 "$DIR/mcp/local_connection.py")   # 项目专用 socket 目录，与 MCP/scripts 共用
-SSH=(ssh -F "$CFG" -o "ControlPath=$RUNTIME/cm-%C" -o "UserKnownHostsFile=$DIR/mcp/known_hosts")
-LOG="$DIR/logs/keepalive.log"
-STATE="$DIR/logs/keepalive.state"   # 1=up 0=down
-STAMP="$DIR/logs/notify.stamp"      # 上次通知时间(epoch)
+CFG=$(python3 -B "$DIR/mcp/local_connection.py" ssh-config)
+KNOWN_HOSTS=$(python3 -B "$DIR/mcp/local_connection.py" known-hosts)
+RUNTIME=$(python3 -B "$DIR/mcp/local_connection.py")   # 按工具路径和 UID 隔离的 socket 目录，各接入项目共用
+STATE_DIR=$(python3 -B "$DIR/mcp/local_connection.py" state-dir)
+SSH=(ssh -F "$CFG" -o "ControlPath=$RUNTIME/cm-%C" -o "UserKnownHostsFile=$KNOWN_HOSTS")
+LOG="$STATE_DIR/keepalive.log"
+STATE="$STATE_DIR/keepalive.state"   # 1=up 0=down
+STAMP="$STATE_DIR/notify.stamp"      # 上次通知时间(epoch)
 PS_EXE=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 NOTIFY_INTERVAL=14400               # 4 小时
 
@@ -52,9 +54,14 @@ case "${1:-}" in
   *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
 esac
 
+exec 8>"$STATE_DIR/keepalive.lock"
+if ! flock -n 8; then
+  exit 0
+fi
+
 # 与 scripts/connect.sh 相同的方式实时解析默认服务器；解析失败时宁可退出，也不去保活错误的机器
-if ! SERVER=$(python3 "$DIR/mcp/local_connection.py" resolve-server 2>&1); then
-  log "无法确定默认服务器，保活退出（请检查 mcp/remote-ws.conf 的 DEFAULT_SERVER）: $SERVER"
+if ! SERVER=$(python3 -B "$DIR/mcp/local_connection.py" resolve-server 2>&1); then
+  log "无法确定默认服务器，保活退出（请检查 REMOTE_WS_SERVER 或 remote-ws.conf 的 DEFAULT_SERVER）: $SERVER"
   exit 1
 fi
 HOST="srv-$SERVER"
@@ -63,7 +70,7 @@ now=$(date +%s)
 last=-1
 [ -f "$STATE" ] && last=$(cat "$STATE" 2>/dev/null || echo -1)
 
-if "${SSH[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" true >/dev/null 2>&1; then
+if "${SSH[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" true 8>&- >/dev/null 2>&1; then
   cur=1
 else
   cur=0

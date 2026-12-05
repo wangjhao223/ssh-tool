@@ -1,0 +1,12 @@
+{
+  "remote-ws-keepalive": {
+    "enabled": false,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/session-start.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

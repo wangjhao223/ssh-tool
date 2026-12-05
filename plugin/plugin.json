@@ -1,0 +1,11 @@
+{
+  "name": "remote-ws",
+  "displayName": "Remote Workspace (SSH)",
+  "version": "0.21.0",
+  "description": "Safely operate remote Linux/GPU servers from WSL over shared SSH ControlMaster: run commands, manage background jobs, read/create/edit files, and download artifacts with SHA-256 verification.",
+  "suggestedPrompts": [
+    "查看 remote-ws 当前服务器配置、可用 GPU 和已有 Conda 环境",
+    "在远端服务器启动后台训练任务并带游标持续查看日志",
+    "从远端 DATA_ROOT 断点续传下载结果文件到本地并校验 SHA-256"
+  ]
+}

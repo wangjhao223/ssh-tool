@@ -2,8 +2,11 @@
 import json
 import file_tools
 import local_connection
+from remote_ws import commands, config, transport
+from remote_ws.validation import ToolError
+from remote_ws.sources.files import FILE_OPERATION_SOURCE
 
-REMOTE_SOURCE = file_tools.REMOTE_SOURCE.split('try:\n    a = json.load(sys.stdin)',1)[0] + r'''
+REMOTE_SOURCE = FILE_OPERATION_SOURCE + r'''
 import time
 try:
     a=json.load(sys.stdin);roots=a['roots'];base=guarded(a['path'])
@@ -44,8 +47,11 @@ try:
         following=a['offset']+len(selected)
         value=dict(path=base,index=''.join(selected),total=len(entries),
             next_offset=following if following<len(entries) else None,
-            incomplete=bool(reason or restricted or depth_limited),reason=reason,
-            excluded=excluded,restricted=restricted,depth_limited=depth_limited)
+            incomplete=bool(reason or restricted or depth_limited))
+        if reason: value['reason']=reason
+        if excluded: value['excluded']=excluded
+        if restricted: value['restricted']=restricted
+        if depth_limited: value['depth_limited']=depth_limited
     else:
         results=[];pending=[];used=0;sources=[]
         for item in a['files']:
@@ -91,9 +97,11 @@ except Exception as error:
 '''
 
 def read_project(args):
-    roots=file_tools.roots_config()
+    context=config.resolve_context(args.get('server'))
+    server=context['SERVER']
+    roots=file_tools.roots_config(context=context)
     payload=dict(operation='project',roots=roots,path=file_tools.request_path(args.get('path'),roots),
-                 max_chars=file_tools.integer(args,'max_chars',12000,512,20000))
+                 max_chars=file_tools.integer(args,'max_chars',4000,512,20000))
     if 'files' in args:
         files=args['files']
         if not isinstance(files,list) or not 1<=len(files)<=8:
@@ -106,24 +114,37 @@ def read_project(args):
             if not isinstance(path,str) or not path or path.startswith('/') or '\x00' in path or '..' in path.split('/'):
                 raise file_tools.FileToolError('文件必须是项目内相对路径，不含 ..')
             values.append(dict(path=path,start_line=file_tools.integer(item,'start_line',1,1,2**63-1),
-                               max_lines=file_tools.integer(item,'max_lines',1000,1,2000)))
+                               max_lines=file_tools.integer(item,'max_lines',120,1,2000)))
         payload['files']=values
     else:
-        payload.update(depth=file_tools.integer(args,'depth',4,0,10),offset=file_tools.integer(args,'offset',0,0,2**63-1),
-                       limit=file_tools.integer(args,'limit',150,1,500))
-    value=file_tools.remote_json(local_connection.resolve_server(args.get('server')),payload,source=REMOTE_SOURCE)
+        payload.update(depth=file_tools.integer(args,'depth',2,0,10),offset=file_tools.integer(args,'offset',0,0,2**63-1),
+                       limit=file_tools.integer(args,'limit',60,1,500))
+    value=transport.remote_json(server,payload,source=REMOTE_SOURCE)
     value.pop('ok',None)
     text=json.dumps(value,ensure_ascii=False,separators=(',',':'))
     if len(text)>file_tools.MAX_TEXT:
         raise file_tools.FileToolError('批量元数据超过限额，请减少文件数或 max_chars')
     return text
 
+def t_init_project(args, *, run=None):
+    run = transport.ssh_run if run is None else run
+    project = (args.get("project") or "").strip()
+    if not commands.NAME_RE.match(project):
+        raise ToolError("project 只能包含字母、数字、_ . -")
+    c = config.resolve_context(args.get("server"), project)
+    name = c['SERVER']
+    project = c['PROJECT']
+    code = f"{c['CODE_ROOT']}/{project}"
+    data = f"{c['DATA_ROOT']}/{project}"
+    subdirs = " ".join(f"{commands.qpath(data)}/{d}" for d in ("data", "checkpoints", "results", "logs"))
+    script = f"mkdir -p {commands.qpath(code)} {subdirs} || exit 1\n"
+    rc, out, err, el = run(name, script, 60, max_output_chars=6000)
+    if rc != 0:
+        return transport.fmt_result(rc, out, err, el), True
+    return (f"已创建项目 {project}（{name}）\n"
+            f"代码: {code}\n"
+            f"数据: {data}（data/checkpoints/results/logs）")
+
+
 def tools():
-    return [('read_project',read_project,'项目索引；传 files 批量通读源码，pending 给续读位置。覆盖不全不代表通读完成。',
-        dict(type='object',required=['path'],additionalProperties=False,properties=dict(
-            path={'type':'string'},server={'type':'string','description':local_connection.server_arg_desc()},
-            files={'type':'array','minItems':1,'maxItems':8,'items':dict(type='object',required=['path'],additionalProperties=False,properties=dict(
-                path={'type':'string'},start_line={'type':'integer','minimum':1},max_lines={'type':'integer','minimum':1,'maximum':2000,'default':1000}))},
-            depth={'type':'integer','minimum':0,'maximum':10,'default':4},
-            offset={'type':'integer','minimum':0},limit={'type':'integer','minimum':1,'maximum':500,'default':150},
-            max_chars={'type':'integer','minimum':512,'maximum':20000,'default':12000}))) ]
+    return []

@@ -4,3 +4,5 @@ mcp/known_hosts
 mcp/known_hosts.old
 downloads/
 logs/
+dist/
+*:Zone.Identifier

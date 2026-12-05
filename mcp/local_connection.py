@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Project-local SSH state and interactive login. No remote installation."""
+"""Tool-scoped shared SSH connection, diagnosis, login and local CLI."""
 import fcntl
 import hashlib
 import os
 import pwd
-import re
 import shutil
 import socket
 import stat
@@ -12,67 +11,24 @@ import subprocess
 import sys
 import time
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-SSH_CONFIG = os.path.join(PROJECT_ROOT, "mcp", "ssh_config")
-CONF_FILE = os.path.join(PROJECT_ROOT, "mcp", "remote-ws.conf")
-SERVER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-
-
-class LoginError(Exception):
-    pass
-
-
-def read_config():
-    values = {}
-    with open(CONF_FILE, encoding="utf-8") as stream:
-        for line in stream:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
-            values[key.strip()] = value
-    return values
-
-
-def configured_servers():
-    names = []
-    with open(SSH_CONFIG, encoding="utf-8") as stream:
-        for line in stream:
-            parts = line.split()
-            if parts and parts[0].lower() == "host":
-                for alias in parts[1:]:
-                    if alias.startswith("srv-") and SERVER_RE.fullmatch(alias[4:]) and alias[4:] not in names:
-                        names.append(alias[4:])
-    return names
-
-
-def resolve_server(server=None):
-    name = (server or read_config().get("DEFAULT_SERVER", "")).strip()
-    if name.startswith("srv-"):
-        name = name[4:]
-    if not name:
-        raise LoginError("remote-ws.conf 缺少 DEFAULT_SERVER，请配置默认服务器。")
-    if not SERVER_RE.fullmatch(name) or name not in configured_servers():
-        raise LoginError(f"未知服务器 '{name}'。已配置: {', '.join(configured_servers())}")
-    return name
-
-
-def server_arg_desc():
-    """Shared server-parameter description; the server list lives in status and errors."""
-    try:
-        default = resolve_server()
-    except (OSError, LoginError):
-        default = ""
-    if default:
-        return f"服务器名，可省略 srv- 前缀；省略时用默认服务器 {default}"
-    return "服务器名，可省略 srv- 前缀；DEFAULT_SERVER 未配置或无效，调用时必须显式指定"
+from remote_ws.config import (
+    CONFIG_DIR, CONFIG_KEYS, CONF_FILE, DOWNLOAD_ROOT, KNOWN_HOSTS,
+    PATH_CONFIG_KEYS, PROJECT_ROOT, SERVER_RE, SSH_CONFIG, STATE_DIR,
+    check_config_dir, configured_project, configured_servers, ensure_user_dir,
+    read_config, resolve_server, server_arg_desc, user_path,
+)
+from remote_ws.validation import LoginError
 
 
 def runtime_dir():
-    identity = hashlib.sha256(os.fsencode(PROJECT_ROOT)).hexdigest()[:16]
+    scope = os.environ.get("REMOTE_WS_SOCKET_SCOPE", "tool").strip().lower()
+    if scope == "config":
+        seed = CONFIG_DIR
+    elif scope in ("", "tool"):
+        seed = PROJECT_ROOT
+    else:
+        raise LoginError("REMOTE_WS_SOCKET_SCOPE 只能是 tool 或 config")
+    identity = hashlib.sha256(os.fsencode(seed)).hexdigest()[:16]
     path = f"/tmp/remote-ws-{os.getuid()}-{identity}"
     try:
         os.mkdir(path, 0o700)
@@ -88,7 +44,7 @@ def runtime_dir():
 def ssh_args():
     return ["ssh", "-F", SSH_CONFIG,
             "-o", f"ControlPath={runtime_dir()}/cm-%C",
-            "-o", f"UserKnownHostsFile={PROJECT_ROOT}/mcp/known_hosts"]
+            "-o", f"UserKnownHostsFile={KNOWN_HOSTS}"]
 
 
 def is_connected(host):
@@ -101,18 +57,67 @@ def is_connected(host):
     return result.returncode == 0
 
 
+def close_master(host, timeout=5):
+    """Best-effort close of a dead or requested ControlMaster socket."""
+    try:
+        result = subprocess.run(ssh_args() + ["-O", "exit", host],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return result.returncode == 0
+
+
+def keepalive_active_sessions(timeout=5):
+    """Refresh ControlPersist and clean dead sockets for already-connected servers only.
+
+    Never opens login windows, never prompts for passwords, and never touches
+    unconnected or currently-logging-in hosts.
+    """
+    try:
+        names = configured_servers()
+    except (LoginError, OSError):
+        return {}
+    results = {}
+    for sname in names:
+        host = "srv-" + sname
+        if login_busy(host) or not is_connected(host):
+            continue
+        try:
+            check = subprocess.run(
+                ssh_args() + ["-T", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}", host, "true"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 2,
+            )
+        except subprocess.TimeoutExpired:
+            if not login_busy(host):
+                close_master(host)
+                results[sname] = "cleaned_dead"
+            continue
+        except (subprocess.SubprocessError, OSError):
+            results[sname] = "local_error"
+            continue
+        if check.returncode == 0:
+            results[sname] = "alive"
+        elif check.returncode == 255:
+            if not login_busy(host):
+                close_master(host)
+                results[sname] = "cleaned_dead"
+        else:
+            results[sname] = "probe_failed"
+    return results
+
+
 def ssh_params(host):
     try:
         result = subprocess.run(ssh_args() + ["-G", host], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
-        raise LoginError("本地 ssh -G 读取项目 SSH 配置超过 10 秒没有返回；请检查本地 ssh 状态后重试。") from None
+        raise LoginError("本地 ssh -G 读取工具 SSH 配置超过 10 秒没有返回；请检查本地 ssh 状态后重试。") from None
     except subprocess.SubprocessError as error:
-        raise LoginError(f"读取项目 SSH 配置失败: {error}") from error
+        raise LoginError(f"读取工具 SSH 配置失败: {error}") from error
     except OSError as error:
         raise LoginError(f"无法执行本地 ssh: {error}") from error
     if result.returncode:
-        raise LoginError("无法读取项目 SSH 配置: " + result.stderr.strip())
+        raise LoginError("无法读取工具 SSH 配置: " + result.stderr.strip())
     values = {}
     for line in result.stdout.splitlines():
         key, _, value = line.partition(" ")
@@ -127,7 +132,7 @@ def classify_ssh_error(stderr):
     if "remote host identification has changed" in text or "host key verification failed" in text:
         return "host_key_error", "服务器主机密钥校验失败；先核实主机身份，不自动删除 known_hosts 记录。"
     if "could not resolve hostname" in text:
-        return "dns_error", "无法解析服务器地址；检查项目 SSH 配置和本地网络。"
+        return "dns_error", "无法解析服务器地址；检查工具 SSH 配置和本地网络。"
     if "connection refused" in text:
         return "connection_refused", "SSH 端口拒绝连接；检查地址、端口和服务器 SSH 服务。"
     if "connection timed out" in text or "operation timed out" in text:
@@ -157,16 +162,16 @@ def diagnose(server=None, timeout=3, probe_session=True):
 
     if is_connected(host):
         if not probe_session:
-            return state("session_present", "存在项目专用复用连接；尚未验证服务器链路。")
+            return state("session_present", "存在同工具各项目共享的复用连接；尚未验证服务器链路。")
         try:
             check = subprocess.run(ssh_args() + ["-T", "-o", "BatchMode=yes", "-o",
                                    f"ConnectTimeout={timeout}", host, "true"],
                                    stdin=subprocess.DEVNULL, capture_output=True,
                                    timeout=timeout + 1)
         except subprocess.TimeoutExpired:
-            return state("connection_lost", "项目复用连接没有及时响应；链路可能失效，请检查网络后重新连接。")
+            return state("connection_lost", "工具复用连接没有及时响应；链路可能失效，请检查网络后重新连接。")
         if check.returncode == 0:
-            return state("connected", "项目连接及远程 Shell 响应正常，无需重新登录。")
+            return state("connected", "工具连接及远程 Shell 响应正常，无需重新登录。")
         err = check.stderr.decode("utf-8", "replace")
         classified = classify_ssh_error(err)
         if classified:
@@ -178,14 +183,14 @@ def diagnose(server=None, timeout=3, probe_session=True):
         with socket.create_connection((params["hostname"], int(params["port"])), timeout=timeout):
             pass
     except socket.gaierror:
-        return state("dns_error", "无法解析服务器地址；检查项目 SSH 配置。")
+        return state("dns_error", "无法解析服务器地址；检查工具 SSH 配置。")
     except (TimeoutError, socket.timeout):
         return state("network_timeout", "SSH 端口连接超时；检查网络、VPN 和服务器状态，不弹出登录窗口。")
     except ConnectionRefusedError:
         return state("connection_refused", "SSH 端口拒绝连接；检查地址、端口和 SSH 服务，不弹出登录窗口。")
     except OSError as error:
         return state("network_unreachable", f"网络连接失败（errno={error.errno}）；检查本地网络、VPN 和路由。")
-    return state("needs_login", "SSH 端口可达，但没有本项目的复用连接；需要在独立窗口登录。端口可达不代表身份认证成功。")
+    return state("needs_login", "SSH 端口可达，但没有本工具的复用连接；需要在独立窗口登录。端口可达不代表身份认证成功。")
 
 
 def preflight(server=None):
@@ -229,7 +234,7 @@ def launch_window(server):
     powershell = shutil.which("powershell.exe")
     distro = os.environ.get("WSL_DISTRO_NAME")
     if not powershell or not distro:
-        raise LoginError("当前环境无法打开 Windows 登录窗口，请使用项目的一键连接入口。")
+        raise LoginError("当前环境无法打开 Windows 登录窗口，请使用工具的一键连接入口。")
     path = subprocess.run(["wslpath", "-w", os.path.join(PROJECT_ROOT, "scripts", "connect.ps1")],
                           capture_output=True, text=True, check=True, timeout=10).stdout.strip()
     user = pwd.getpwuid(os.getuid()).pw_name
@@ -239,7 +244,7 @@ def launch_window(server):
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         timeout=15)
     if result.returncode:
-        raise LoginError(f"无法打开登录窗口（exit={result.returncode}），请使用项目的一键连接入口。")
+        raise LoginError(f"无法打开登录窗口（exit={result.returncode}），请使用工具的一键连接入口。")
 
 
 def request_login(server):
@@ -314,8 +319,8 @@ def ensure_connected(server, timeout=120):
                 raise LoginError("[login_incomplete] 登录窗口已结束但没有建立连接，可能是认证失败或用户取消；请查看登录窗口，不自动重试。")
             elif time.monotonic() - started > 15:
                 if window == "starting":
-                    raise LoginError("[login_nostart] 还没有窗口开始工作的证据：登录窗口已打开，但连接脚本一直没有开始连接。请在窗口里完成登录；窗口若已关闭，请用项目的一键连接入口重新打开。")
-                raise LoginError("[login_nostart] 还没有窗口开始工作的证据：没有登录窗口在运行。请使用项目的一键连接入口打开登录窗口后重试。")
+                    raise LoginError("[login_nostart] 还没有窗口开始工作的证据：登录窗口已打开，但连接脚本一直没有开始连接。请在窗口里完成登录；窗口若已关闭，请用工具的一键连接入口重新打开。")
+                raise LoginError("[login_nostart] 还没有窗口开始工作的证据：没有登录窗口在运行。请使用工具的一键连接入口打开登录窗口后重试。")
             time.sleep(1)
         raise LoginError("仍未检测到连接。请在登录窗口完成密码输入，然后重试原操作；本次远程命令尚未执行。")
 
@@ -326,6 +331,14 @@ if __name__ == "__main__":
         name = sys.argv[2] if len(sys.argv) > 2 else None
         if action == "runtime":
             print(runtime_dir())
+        elif action == "config-dir":
+            print(CONFIG_DIR)
+        elif action == "ssh-config":
+            print(SSH_CONFIG)
+        elif action == "known-hosts":
+            print(KNOWN_HOSTS)
+        elif action == "state-dir":
+            print(ensure_user_dir(STATE_DIR))
         elif action == "resolve-server":
             print(resolve_server(name))
         elif action == "preflight":
