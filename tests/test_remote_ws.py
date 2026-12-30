@@ -18,6 +18,8 @@ import local_connection
 import project_tools
 import remote_ws_mcp
 import text_tools
+from remote_ws import worker_pool
+from remote_ws.sources import outline, upload
 
 
 class RemoteSourceTests(unittest.TestCase):
@@ -27,6 +29,9 @@ class RemoteSourceTests(unittest.TestCase):
             'job': job_tools.REMOTE_SOURCE,
             'project': project_tools.REMOTE_SOURCE,
             'text': text_tools.REMOTE_SOURCE,
+            'outline': outline.REMOTE_SOURCE,
+            'upload': upload.REMOTE_SOURCE,
+            'worker_pool': worker_pool.worker_source(120.0),
         }
         for name, source in sources.items():
             with self.subTest(name=name):
@@ -213,8 +218,8 @@ class JsonRpcTests(unittest.TestCase):
             by_id = {item['id']: item for item in raw_responses}
             self.assertEqual(set(by_id), set(range(1, 7)))
             responses = [by_id[index] for index in range(1, 7)]
-            self.assertEqual(responses[0]['result']['serverInfo']['version'], '0.21.0')
-            self.assertEqual(len(responses[1]['result']['tools']), 10)
+            self.assertEqual(responses[0]['result']['serverInfo']['version'], '0.22.0')
+            self.assertEqual(len(responses[1]['result']['tools']), 14)
             self.assertFalse(responses[2]['result']['isError'])
             workspace = json.loads(responses[2]['result']['content'][0]['text'])
             self.assertEqual(workspace['code_root'], '/home/independent')
@@ -255,7 +260,7 @@ class JsonRpcTests(unittest.TestCase):
             raw_responses = [json.loads(line) for line in result.stdout.splitlines()]
             by_id = {item['id']: item for item in raw_responses}
             responses = [by_id[index] for index in range(1, 5)]
-            self.assertEqual(responses[0]['result']['serverInfo']['version'], '0.21.0')
+            self.assertEqual(responses[0]['result']['serverInfo']['version'], '0.22.0')
             tools = {tool['name']: tool for tool in responses[1]['result']['tools']}
             self.assertEqual(tools['job_control']['inputSchema']['required'], ['action'])
             self.assertIn('verify_local', tools['download_query']['inputSchema']['properties'])

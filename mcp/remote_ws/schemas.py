@@ -17,7 +17,9 @@ GUIDE_TOPICS = [
     "files",
     "jobs",
     "maintenance",
+    "shell",
     "troubleshooting",
+    "uploads",
 ]
 
 
@@ -134,29 +136,32 @@ CORE_TOOL_SPECS = [
     ),
 ]
 
+LINE_RANGES = {
+    "type": "array",
+    "items": tool_schema(
+        dict(start_line=INTEGER, max_lines=INTEGER),
+        ["start_line", "max_lines"],
+    ),
+}
+
 FILE_TOOL_SPECS = [
     (
         "file_query",
-        "list 列目录；read 读行段；search 字面搜（须 query，可 files_only）；project 索引或批读。",
+        "list 列目录；read 读行段；search 字面搜（query/queries，可 files_only）；project 索引/批读；outline 代码骨架。",
         tool_schema(
             dict(
-                action={"type": "string", "enum": ["list", "read", "search", "project"]},
+                action={"type": "string", "enum": ["list", "read", "search", "project", "outline"]},
                 path=S,
                 server=S,
                 offset=INTEGER,
                 limit=INTEGER,
                 start_line=INTEGER,
                 max_lines=INTEGER,
-                ranges={
-                    "type": "array",
-                    "items": tool_schema(
-                        dict(start_line=INTEGER, max_lines=INTEGER),
-                        ["start_line", "max_lines"],
-                    ),
-                },
+                ranges=LINE_RANGES,
                 max_chars=INTEGER,
                 compact=BOOLEAN,
                 query=S,
+                queries={"type": "array", "items": S},
                 file_glob=S,
                 context_lines=INTEGER,
                 case_sensitive=BOOLEAN,
@@ -165,7 +170,7 @@ FILE_TOOL_SPECS = [
                 files={
                     "type": "array",
                     "items": tool_schema(
-                        dict(path=S, start_line=INTEGER, max_lines=INTEGER),
+                        dict(path=S, start_line=INTEGER, max_lines=INTEGER, ranges=LINE_RANGES),
                         ["path"],
                     ),
                 },
@@ -233,6 +238,89 @@ FILE_TOOL_SPECS = [
     ),
 ]
 
+UPLOAD_TOOL_SPECS = [
+    (
+        "upload_query",
+        "list 查上传池；status 查进度（须 task_id，仅 completed 完成）。",
+        tool_schema(
+            dict(
+                action={"type": "string", "enum": ["list", "status"]},
+                state={"type": "string", "enum": DOWNLOAD_STATES},
+                offset=INTEGER,
+                limit=INTEGER,
+                task_id=S,
+                wait_sec=INTEGER,
+                verbose=BOOLEAN,
+            ),
+            ["action"],
+        ),
+    ),
+    (
+        "upload_control",
+        "start 启后台上传（须 local_path/remote_path）；cancel/resume 控完整 task_id。",
+        tool_schema(
+            dict(
+                action={"type": "string", "enum": ["start", "cancel", "resume"]},
+                local_path=S,
+                remote_path=S,
+                server=S,
+                create_parents=BOOLEAN,
+                executable=BOOLEAN,
+                task_id=S,
+            ),
+            ["action"],
+        ),
+    ),
+]
+
+SHELL_TOOL_SPECS = [
+    (
+        "shell_query",
+        "list 列交互会话；read 按游标读取输出（须 session_id，可 wait_ms/expect）。",
+        tool_schema(
+            dict(
+                action={"type": "string", "enum": ["list", "read"]},
+                server=S,
+                session_id=S,
+                cursor=INTEGER,
+                max_chars=INTEGER,
+                tail=BOOLEAN,
+                raw=BOOLEAN,
+                wait_ms=INTEGER,
+                idle_ms=INTEGER,
+                expect=S,
+            ),
+            ["action"],
+        ),
+    ),
+    (
+        "shell_control",
+        "open 开远端 PTY；write 发文本/按键并等输出；resize 改尺寸；close 关闭单会话。",
+        tool_schema(
+            dict(
+                action={"type": "string", "enum": ["open", "write", "resize", "close"]},
+                server=S,
+                command=S,
+                cwd=S,
+                conda_env=S,
+                gpus=S,
+                cols=INTEGER,
+                rows=INTEGER,
+                session_id=S,
+                text=S,
+                keys={"type": "array", "items": S},
+                raw=BOOLEAN,
+                wait_ms=INTEGER,
+                idle_ms=INTEGER,
+                expect=S,
+                max_chars=INTEGER,
+                confirmed=BOOLEAN,
+            ),
+            ["action"],
+        ),
+    ),
+]
+
 GUIDE_TOOL_SPECS = [
     (
         "get_guide",
@@ -269,5 +357,7 @@ GUIDE_TOOL_SPECS = [
 
 ALL_TOOL_SPECS = [
     (name, description, compact_schema(schema))
-    for name, description, schema in (CORE_TOOL_SPECS + FILE_TOOL_SPECS + GUIDE_TOOL_SPECS)
+    for name, description, schema in (
+        CORE_TOOL_SPECS + FILE_TOOL_SPECS + UPLOAD_TOOL_SPECS + SHELL_TOOL_SPECS + GUIDE_TOOL_SPECS
+    )
 ]

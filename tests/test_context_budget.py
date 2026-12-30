@@ -14,6 +14,7 @@ MCP = ROOT / 'mcp'
 EXPECTED_TOOLS = {
     'get_guide', 'connection_query', 'resource_query', 'exec', 'job_query',
     'job_control', 'file_query', 'workspace_write', 'download_query', 'download_control',
+    'upload_query', 'upload_control', 'shell_query', 'shell_control',
 }
 BASELINE_TOOLS_LIST_UTF8_BYTES = 11863
 BASELINE_SCHEMAS = json.loads('''{
@@ -99,9 +100,9 @@ class ContextBudgetTests(unittest.TestCase):
     def rpc(self, tool_name, **arguments):
         return self.entry.handle(dict(method='tools/call', params=dict(name=tool_name, arguments=arguments)))
 
-    def test_ten_tools_and_structural_schema_contract(self):
+    def test_fourteen_tools_and_structural_schema_contract(self):
         tools = self.entry.handle({'method': 'tools/list'})['tools']
-        self.assertEqual(len(tools), 10)
+        self.assertEqual(len(tools), 14)
         self.assertEqual({tool['name'] for tool in tools}, EXPECTED_TOOLS)
 
         def constraints(value):
@@ -128,10 +129,21 @@ class ContextBudgetTests(unittest.TestCase):
         expected['run_background']['properties']['confirmed'] = {'type': 'boolean'}
         expected['job_control'] = aggregate('action', dict(
             start=expected.pop('run_background'), stop=expected.pop('stop_job')))
+        expected['list_files']['properties']['compact'] = {'type': 'boolean'}
         expected['search_text']['properties']['files_only'] = {'type': 'boolean'}
+        expected['search_text']['properties']['queries'] = {
+            'type': 'array', 'items': {'type': 'string'},
+        }
+        expected['read_project']['properties']['files']['items']['properties']['ranges'] = (
+            expected['read_file']['properties']['ranges']
+        )
         expected['file_query'] = aggregate('action', dict(
             list=expected.pop('list_files'), read=expected.pop('read_file'),
-            search=expected.pop('search_text'), project=expected.pop('read_project')))
+            search=expected.pop('search_text'), project=expected.pop('read_project'),
+            outline=dict(type='object', properties=dict(
+                path={'type': 'string'}, server={'type': 'string'},
+                max_chars={'type': 'integer'}, include_sha256={'type': 'boolean'}),
+                required=['path'], additionalProperties=False)))
         expected['workspace_write'] = aggregate('action', dict(
             edit=expected.pop('edit_file'),
             create=dict(type='object', properties=dict(
@@ -151,6 +163,62 @@ class ContextBudgetTests(unittest.TestCase):
             gpus=expected.pop('gpus'), conda=expected.pop('conda_envs')))
         expected['download_query'] = aggregate('action', dict(
             list=expected.pop('list_downloads'), status=expected.pop('download_status')))
+        expected['upload_query'] = aggregate('action', dict(
+            list=dict(type='object', properties=dict(
+                state={'type': 'string', 'enum': ['cancelled', 'completed', 'interrupted', 'running', 'starting']},
+                offset={'type': 'integer'}, limit={'type': 'integer'},
+                verbose={'type': 'boolean'}),
+                required=[], additionalProperties=False),
+            status=dict(type='object', properties=dict(
+                task_id={'type': 'string'}, wait_sec={'type': 'integer'},
+                verbose={'type': 'boolean'}),
+                required=['task_id'], additionalProperties=False)))
+        expected['upload_control'] = aggregate('action', dict(
+            start=dict(type='object', properties=dict(
+                local_path={'type': 'string'}, remote_path={'type': 'string'},
+                server={'type': 'string'}, create_parents={'type': 'boolean'},
+                executable={'type': 'boolean'}),
+                required=['local_path', 'remote_path'], additionalProperties=False),
+            cancel=dict(type='object', properties=dict(task_id={'type': 'string'}),
+                        required=['task_id'], additionalProperties=False),
+            resume=dict(type='object', properties=dict(task_id={'type': 'string'}),
+                        required=['task_id'], additionalProperties=False)))
+        expected['shell_query'] = aggregate('action', dict(
+            list=dict(type='object', properties=dict(server={'type': 'string'}),
+                      required=[], additionalProperties=False),
+            read=dict(type='object', properties=dict(
+                server={'type': 'string'}, session_id={'type': 'string'},
+                cursor={'type': 'integer'}, max_chars={'type': 'integer'},
+                tail={'type': 'boolean'}, raw={'type': 'boolean'},
+                wait_ms={'type': 'integer'}, idle_ms={'type': 'integer'},
+                expect={'type': 'string'}),
+                required=['session_id'], additionalProperties=False)))
+        expected['shell_control'] = aggregate('action', dict(
+            open=dict(type='object', properties=dict(
+                server={'type': 'string'}, command={'type': 'string'},
+                cwd={'type': 'string'}, conda_env={'type': 'string'},
+                gpus={'type': 'string'}, cols={'type': 'integer'},
+                rows={'type': 'integer'}, wait_ms={'type': 'integer'},
+                idle_ms={'type': 'integer'}, expect={'type': 'string'},
+                max_chars={'type': 'integer'}, confirmed={'type': 'boolean'}),
+                required=[], additionalProperties=False),
+            write=dict(type='object', properties=dict(
+                session_id={'type': 'string'}, text={'type': 'string'},
+                keys={'type': 'array', 'items': {'type': 'string'}},
+                raw={'type': 'boolean'}, wait_ms={'type': 'integer'},
+                idle_ms={'type': 'integer'}, expect={'type': 'string'},
+                max_chars={'type': 'integer'}, confirmed={'type': 'boolean'}),
+                required=['session_id'], additionalProperties=False),
+            resize=dict(type='object', properties=dict(
+                session_id={'type': 'string'}, cols={'type': 'integer'},
+                rows={'type': 'integer'}),
+                required=['session_id', 'cols', 'rows'], additionalProperties=False),
+            close=dict(type='object', properties=dict(session_id={'type': 'string'}),
+                       required=['session_id'], additionalProperties=False)))
+        expected['get_guide']['properties']['topic']['enum'] = [
+            'index', 'workspace', 'connection', 'downloads', 'environment',
+            'files', 'jobs', 'maintenance', 'shell', 'troubleshooting', 'uploads',
+        ]
         expected['get_guide']['properties'].update(
             server={'type': 'string'}, verbose={'type': 'boolean'})
         expected['file_query']['required'] = ['action', 'path']
@@ -182,7 +250,7 @@ class ContextBudgetTests(unittest.TestCase):
 
     def test_initialize_preserves_safety_floor_and_version(self):
         value = self.entry.handle(dict(method='initialize', params={'protocolVersion': '2025-06-18'}))
-        self.assertEqual(value['serverInfo'], {'name': 'remote-ws', 'version': '0.21.0'})
+        self.assertEqual(value['serverInfo'], {'name': 'remote-ws', 'version': '0.22.0'})
         self.assertEqual(value['protocolVersion'], '2025-06-18')
         self.assertFalse(value['capabilities']['tools']['listChanged'])
         instructions = value['instructions']
@@ -370,8 +438,8 @@ class ContextBudgetTests(unittest.TestCase):
         self.assertEqual(result.stderr, '')
         responses = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([item['id'] for item in responses], list(range(1, 7)))
-        self.assertEqual(responses[0]['result']['serverInfo']['version'], '0.21.0')
-        self.assertEqual(len(responses[1]['result']['tools']), 10)
+        self.assertEqual(responses[0]['result']['serverInfo']['version'], '0.22.0')
+        self.assertEqual(len(responses[1]['result']['tools']), 14)
         for response in responses[2:4]:
             self.assertFalse(response['result']['isError'], response)
         for response in responses[4:]:

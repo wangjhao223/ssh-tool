@@ -9,6 +9,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 from remote_ws.config import (
@@ -47,18 +48,90 @@ def ssh_args():
             "-o", f"UserKnownHostsFile={KNOWN_HOSTS}"]
 
 
+_CONNECTED_CACHE = {}
+_CONNECTED_CACHE_LOCK = threading.Lock()
+_DEFAULT_CONN_CACHE_SEC = 3.0
+_MAX_CONN_CACHE_SEC = 60.0
+
+
+def _conn_cache_ttl():
+    raw = os.environ.get("REMOTE_WS_CONN_CACHE_SEC", "").strip()
+    if not raw:
+        return _DEFAULT_CONN_CACHE_SEC
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    if not (value > 0.0) or value == float("inf"):
+        return 0.0
+    return min(value, _MAX_CONN_CACHE_SEC)
+
+
+def _conn_cache_key(host):
+    scope = os.environ.get("REMOTE_WS_SOCKET_SCOPE", "tool").strip().lower()
+    return (SSH_CONFIG, scope, host)
+
+
+def invalidate_connection_cache(host=None):
+    """Clear positive connection cache for one host or all hosts."""
+    with _CONNECTED_CACHE_LOCK:
+        if host is None:
+            _CONNECTED_CACHE.clear()
+            return
+        targets = {host}
+        if not host.startswith("srv-"):
+            targets.add("srv-" + host)
+        for key in [k for k in _CONNECTED_CACHE if k[2] in targets]:
+            del _CONNECTED_CACHE[key]
+
+
+def _discard_pooled_workers(host_or_server):
+    """Best-effort eviction of idle workers and PTY sessions for a server without eager imports."""
+    server = host_or_server[4:] if host_or_server.startswith("srv-") else host_or_server
+    pool = sys.modules.get("remote_ws.worker_pool")
+    if pool is not None:
+        try:
+            pool.discard_server(server)
+        except Exception:  # noqa: BLE001
+            pass
+    shell_mod = sys.modules.get("remote_ws.shell_sessions")
+    if shell_mod is not None:
+        try:
+            shell_mod.discard_server(server)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def is_connected(host):
-    """Local control-socket check; a local subprocess failure means not connected."""
+    """Local control-socket check with short-TTL positive-only caching."""
+    ttl = _conn_cache_ttl()
+    key = _conn_cache_key(host)
+    if ttl > 0.0:
+        now = time.monotonic()
+        with _CONNECTED_CACHE_LOCK:
+            expires = _CONNECTED_CACHE.get(key)
+            if expires is not None and now < expires:
+                return True
     try:
         result = subprocess.run(ssh_args() + ["-O", "check", host],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     except (subprocess.SubprocessError, OSError):
+        invalidate_connection_cache(host)
         return False
-    return result.returncode == 0
+    connected = result.returncode == 0
+    if connected:
+        if ttl > 0.0:
+            with _CONNECTED_CACHE_LOCK:
+                _CONNECTED_CACHE[key] = time.monotonic() + ttl
+    else:
+        invalidate_connection_cache(host)
+    return connected
 
 
 def close_master(host, timeout=5):
     """Best-effort close of a dead or requested ControlMaster socket."""
+    invalidate_connection_cache(host)
+    _discard_pooled_workers(host)
     try:
         result = subprocess.run(ssh_args() + ["-O", "exit", host],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
@@ -88,20 +161,24 @@ def keepalive_active_sessions(timeout=5):
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 2,
             )
         except subprocess.TimeoutExpired:
+            invalidate_connection_cache(host)
             if not login_busy(host):
                 close_master(host)
                 results[sname] = "cleaned_dead"
             continue
         except (subprocess.SubprocessError, OSError):
+            invalidate_connection_cache(host)
             results[sname] = "local_error"
             continue
         if check.returncode == 0:
             results[sname] = "alive"
         elif check.returncode == 255:
+            invalidate_connection_cache(host)
             if not login_busy(host):
                 close_master(host)
                 results[sname] = "cleaned_dead"
         else:
+            invalidate_connection_cache(host)
             results[sname] = "probe_failed"
     return results
 
@@ -154,12 +231,14 @@ def diagnose(server=None, timeout=3, probe_session=True):
     try:
         params = ssh_params(host)
     except LoginError as error:
+        invalidate_connection_cache(host)
         return {"server": name, "endpoint": host, "state": "local_error", "summary": str(error)}
     result = {"server": name, "endpoint": f"{params['user']}@{params['hostname']}:{params['port']}"}
 
     def state(code, summary):
         return {**result, "state": code, "summary": summary}
 
+    invalidate_connection_cache(host)
     if is_connected(host):
         if not probe_session:
             return state("session_present", "存在同工具各项目共享的复用连接；尚未验证服务器链路。")
@@ -169,9 +248,13 @@ def diagnose(server=None, timeout=3, probe_session=True):
                                    stdin=subprocess.DEVNULL, capture_output=True,
                                    timeout=timeout + 1)
         except subprocess.TimeoutExpired:
+            invalidate_connection_cache(host)
+            _discard_pooled_workers(host)
             return state("connection_lost", "工具复用连接没有及时响应；链路可能失效，请检查网络后重新连接。")
         if check.returncode == 0:
             return state("connected", "工具连接及远程 Shell 响应正常，无需重新登录。")
+        invalidate_connection_cache(host)
+        _discard_pooled_workers(host)
         err = check.stderr.decode("utf-8", "replace")
         classified = classify_ssh_error(err)
         if classified:

@@ -181,12 +181,13 @@ class ConfigTransportTests(unittest.TestCase):
         self.assertIn('BatchMode=yes', options)
         self.assertIn('-T', command)
         self.assertIn('srv-explicit', command)
-        self.assertEqual(shlex.split(command[-1])[:2], ['python3', '-c'])
+        self.assertEqual(shlex.split(command[-1])[:4], ['python3', '-S', '-B', '-c'])
 
     def remote_call(self, payload, result=None, error=None, **kwargs):
         if result is None:
             result = subprocess.CompletedProcess([], 0, b'{"ok": true, "value": "received"}', b'')
-        with mock.patch.object(self.connection, 'is_connected', return_value=True), \
+        with mock.patch.dict(os.environ, {'REMOTE_WS_WORKER_IDLE_SEC': '0'}), \
+                mock.patch.object(self.connection, 'is_connected', return_value=True), \
                 mock.patch('subprocess.run', return_value=result, side_effect=error) as run:
             value = self.files.remote_json('explicit', payload, **kwargs)
         return value, run
@@ -209,7 +210,7 @@ class ConfigTransportTests(unittest.TestCase):
     def test_custom_remote_source_preserves_quoting(self):
         source = "import json; print(json.dumps({'quoted': \"a'b\"}))\n"
         _, run = self.remote_call({'operation': 'read'}, source=source)
-        self.assertEqual(shlex.split(run.call_args.args[0][-1]), ['python3', '-c', source])
+        self.assertEqual(shlex.split(run.call_args.args[0][-1]), ['python3', '-S', '-B', '-c', source])
 
     def test_not_connected_does_not_execute_or_open_login_window(self):
         with mock.patch.object(self.connection, 'is_connected', return_value=False), \
@@ -238,25 +239,93 @@ class ConfigTransportTests(unittest.TestCase):
             self.remote_call({'operation': 'read'}, result=result)
 
     def test_timeouts_preserve_read_edit_and_stop_boundaries(self):
-        cases = (('read', '超时'), ('edit', '不得自动重写'), ('stop', '不得自动重复停止'))
+        cases = (('read', '超时'), ('edit', '不得自动重写'), ('create', '不得自动重写'), ('stop', '不得自动重复停止'))
         for operation, message in cases:
             with self.subTest(operation=operation):
-                with mock.patch.object(self.connection, 'is_connected', return_value=True), \
+                with mock.patch.dict(os.environ, {'REMOTE_WS_WORKER_IDLE_SEC': '0'}), \
+                        mock.patch.object(self.connection, 'is_connected', return_value=True), \
                         mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('ssh', 3)) as run:
                     with self.assertRaisesRegex(self.files.FileToolError, message):
                         self.files.remote_json('explicit', {'operation': operation}, timeout=3)
                 run.assert_called_once()
 
     def test_uncertain_mutations_are_not_retried(self):
-        for operation, message in (('edit', '不自动重写'), ('stop', '不自动重复停止')):
+        for operation, message in (('edit', '不自动重写'), ('create', '不自动重写'), ('stop', '不自动重复停止')):
             with self.subTest(operation=operation):
                 result = subprocess.CompletedProcess(
                     [], 0, b'{"ok": false, "error": "fixture interrupted", "uncertain": true}', b'')
-                with mock.patch.object(self.connection, 'is_connected', return_value=True), \
+                with mock.patch.dict(os.environ, {'REMOTE_WS_WORKER_IDLE_SEC': '0'}), \
+                        mock.patch.object(self.connection, 'is_connected', return_value=True), \
                         mock.patch('subprocess.run', return_value=result) as run:
                     with self.assertRaisesRegex(self.files.FileToolError, message):
                         self.files.remote_json('explicit', {'operation': operation})
                 run.assert_called_once()
+
+    def test_connection_positive_cache_ttl_disable_and_invalidation(self):
+        self.connection.invalidate_connection_cache()
+        ok = subprocess.CompletedProcess([], 0, b'', b'')
+        down = subprocess.CompletedProcess([], 255, b'', b'Control socket connect: No such file')
+
+        # Positive result is cached within TTL; negative result is never cached.
+        with mock.patch.dict(os.environ, {'REMOTE_WS_CONN_CACHE_SEC': '5'}), \
+                mock.patch('subprocess.run', side_effect=[down, down, ok, ok]) as run, \
+                mock.patch.object(self.connection.time, 'monotonic',
+                                  side_effect=[100.0, 100.5, 101.0, 101.1, 104.0, 107.0, 107.1]):
+            self.assertFalse(self.connection.is_connected('srv-explicit'))
+            self.assertFalse(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 2)  # negative never cached
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 3)
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 3)  # cache hit
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 4)  # expired after 5s
+
+        # REMOTE_WS_CONN_CACHE_SEC=0 disables caching completely.
+        with mock.patch.dict(os.environ, {'REMOTE_WS_CONN_CACHE_SEC': '0'}), \
+                mock.patch('subprocess.run', return_value=ok) as run:
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 2)
+
+        # close_master invalidates positive cache immediately.
+        self.connection.invalidate_connection_cache()
+        with mock.patch.dict(os.environ, {'REMOTE_WS_CONN_CACHE_SEC': '10'}), \
+                mock.patch('subprocess.run', return_value=ok) as run:
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 1)
+            self.connection.close_master('srv-explicit')
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 3)
+
+    def test_disconnect_in_ssh_run_and_diagnose_invalidates_connection_cache(self):
+        self.connection.invalidate_connection_cache()
+        ok = subprocess.CompletedProcess([], 0, b'', b'')
+        ssh_255 = subprocess.CompletedProcess([], 255, b'', b'Connection closed by remote host')
+
+        # Populate positive cache, then fail ssh_run with rc=255 -> cache invalidated.
+        with mock.patch.dict(os.environ, {'REMOTE_WS_CONN_CACHE_SEC': '10'}), \
+                mock.patch('subprocess.run', return_value=ok) as run:
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 1)
+            with mock.patch('subprocess.run', return_value=ssh_255):
+                with self.assertRaisesRegex(self.transport.ToolError, 'connection_lost'):
+                    self.transport.ssh_run('explicit', 'true', 5)
+            # Cache must be invalidated so next check invokes ssh -O check again.
+            self.assertTrue(self.connection.is_connected('srv-explicit'))
+            self.assertEqual(run.call_count, 2)
+
+        # diagnose() failure must also invalidate cache and never trust stale cache.
+        with mock.patch.dict(os.environ, {'REMOTE_WS_CONN_CACHE_SEC': '10'}), \
+                mock.patch.object(self.connection, 'ssh_params',
+                                  return_value={'user': 'u', 'hostname': 'h', 'port': '22'}):
+            with mock.patch('subprocess.run', side_effect=[ok, ssh_255, ok]) as run:
+                report = self.connection.diagnose('explicit', timeout=2)
+                self.assertEqual(report['state'], 'connection_lost')
+                # Next is_connected must NOT be served from cache.
+                self.assertTrue(self.connection.is_connected('srv-explicit'))
+                self.assertEqual(run.call_count, 3)
 
 
 if __name__ == '__main__':

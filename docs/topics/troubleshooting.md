@@ -2,7 +2,7 @@
 
 先分清参数、配置、连接和命令错误；状态不确定先核查，不自动重试有副作用的操作。
 
-- 工具不出现：检查用户级 MCP/插件的启用状态与入口路径，必要时新建对话或重载客户端；业务项目不要求单独配置 MCP。0.21.0 公开 10 个带标准只读/写 annotations 的工具，支持客户端按需配置 eager/lazy；导航见 get_guide()，旧公开工具名不是隐藏别名。默认不设置 REMOTE_WS_TASK，所有项目共享 default 下载池，显式 TASK 只用于特殊隔离。
+- 工具不出现：检查用户级 MCP/插件的启用状态与入口路径，必要时新建对话或重载客户端；业务项目不要求单独配置 MCP。0.22.0 公开 14 个带标准只读/写 annotations 的工具，支持客户端按需配置 eager/lazy；导航见 get_guide()，旧公开工具名不是隐藏别名。默认不设置 REMOTE_WS_TASK，所有项目共享 default 下载池，显式 TASK 只用于特殊隔离。
 - 参数被拒：action/resource 显式必填，未知值/参数、缺必需字段及跨分支参数（即使 false/null）均拒绝；先修正，不原样重试。完整矩阵见 maintenance。
 - 摘要太短/内容不全：默认有界输出，显式增 limit/lines/max_lines/max_chars/max_output_chars，或用 verbose/next_line/next_offset/pending/cursor 继续；仅沿当前任务相关依赖补读。environment 默认摘要不加载单机说明正文；需要时用 `get_guide(topic='environment', verbose=true)` 展开所选服务器正文及来源详情，按 next_line 续读时保持 verbose=true。incomplete/空搜索/空过滤结果不等于全目录或全历史没有内容。
 - configured=false：名录不等于已配置，不是网络/密码错误。workspace 不补 roots/Conda；不要直接执行，由用户授权补齐该机独立配置。当前环境摘要见 environment，权限/版本历史见 maintenance，不改真实配置来“试一下”。

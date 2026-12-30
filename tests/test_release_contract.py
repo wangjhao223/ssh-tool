@@ -16,6 +16,7 @@ MCP = ROOT / 'mcp'
 EXPECTED_TOOLS = {
     'get_guide', 'connection_query', 'resource_query', 'exec', 'job_query',
     'job_control', 'file_query', 'workspace_write', 'download_query', 'download_control',
+    'upload_query', 'upload_control', 'shell_query', 'shell_control',
 }
 GUARD = '''import os
 import sys
@@ -131,15 +132,17 @@ class ReleaseContractTests(unittest.TestCase):
         ])
         self.assertEqual([item['id'] for item in responses], [1, 2, 3, 4, 5])
         self.assertEqual(responses[0]['result']['serverInfo'],
-                         {'name': 'remote-ws', 'version': '0.21.0'})
+                         {'name': 'remote-ws', 'version': '0.22.0'})
         tools = responses[1]['result']['tools']
-        self.assertEqual(len(tools), 10)
+        self.assertEqual(len(tools), 14)
         self.assertEqual({tool['name'] for tool in tools}, EXPECTED_TOOLS)
         schemas = {tool['name']: tool['inputSchema'] for tool in tools}
         for name, selector, values in (
                 ('job_query', 'action', ['list', 'tail']),
                 ('resource_query', 'resource', ['gpus', 'conda']),
-                ('download_query', 'action', ['list', 'status'])):
+                ('download_query', 'action', ['list', 'status']),
+                ('upload_query', 'action', ['list', 'status']),
+                ('upload_control', 'action', ['start', 'cancel', 'resume'])):
             with self.subTest(tool=name):
                 self.assertEqual(schemas[name]['required'], [selector])
                 self.assertEqual(schemas[name]['properties'][selector], {'type': 'string', 'enum': values})
@@ -208,7 +211,7 @@ class ReleaseContractTests(unittest.TestCase):
 
     def test_local_guide_topics_never_spawn_connect_or_write(self):
         topics = ('connection', 'downloads', 'environment', 'files', 'jobs',
-                  'maintenance', 'troubleshooting')
+                  'maintenance', 'shell', 'troubleshooting', 'uploads')
         responses = self.rpc([guide_request(index, topic)
                               for index, topic in enumerate(topics, 1)])
         self.assertEqual(len(responses), len(topics))
@@ -255,7 +258,7 @@ class ReleaseContractTests(unittest.TestCase):
         responses = self.rpc([
             request(1, 'initialize'), request(2, 'tools/list'), guide_request(3, 'index'),
         ])
-        self.assertEqual(len(responses[1]['result']['tools']), 10)
+        self.assertEqual(len(responses[1]['result']['tools']), 14)
         self.assertFalse(responses[2]['result']['isError'])
         self.assertFalse((self.base / 'absent-config').exists())
 
@@ -269,21 +272,33 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0, sys.argv[1])
 root = Path(sys.argv[1])
-for name in ('remote_ws_mcp.py', 'local_connection.py', 'download_worker.py'):
+for name in ('remote_ws_mcp.py', 'local_connection.py', 'download_worker.py',
+             'upload_worker.py', 'remote_ws/worker_pool.py',
+             'remote_ws/sources/outline.py', 'remote_ws/sources/upload.py'):
     compile((root / name).read_text(encoding='utf-8'), str(root / name), 'exec')
 compiled = []
 for name, attribute in (('remote_common', 'SOURCE'), ('file_tools', 'REMOTE_SOURCE'),
                         ('job_tools', 'REMOTE_SOURCE'), ('project_tools', 'REMOTE_SOURCE'),
-                        ('text_tools', 'REMOTE_SOURCE')):
+                        ('text_tools', 'REMOTE_SOURCE'),
+                        ('remote_ws.sources.outline', 'REMOTE_SOURCE'),
+                        ('remote_ws.sources.upload', 'REMOTE_SOURCE'),
+                        ('remote_ws.worker_pool', 'WORKER_LOOP_TEMPLATE')):
     source = getattr(importlib.import_module(name), attribute)
     assert isinstance(source, str) and source.strip(), name
     compile(source, '<' + name + '.' + attribute + '>', 'exec')
     compiled.append(name)
+pool = importlib.import_module('remote_ws.worker_pool')
+compile(pool.worker_source(120.0), '<remote_ws.worker_pool.worker_source>', 'exec')
 stream = importlib.import_module('remote_ws.download_stream')
 with mock.patch.object(stream, 'worker') as worker, mock.patch.object(
         sys, 'argv', [str(root / 'download_worker.py'), 'a' * 32, '17']):
     runpy.run_path(str(root / 'download_worker.py'), run_name='__main__')
 worker.assert_called_once_with('a' * 32, 17)
+upload_stream = importlib.import_module('remote_ws.upload_stream')
+with mock.patch.object(upload_stream, 'worker') as uworker, mock.patch.object(
+        sys, 'argv', [str(root / 'upload_worker.py'), 'b' * 32, '19']):
+    runpy.run_path(str(root / 'upload_worker.py'), run_name='__main__')
+uworker.assert_called_once_with('b' * 32, 19)
 print(json.dumps(compiled))
 '''
         result = self.run_python('-c', script, str(MCP))
@@ -291,6 +306,7 @@ print(json.dumps(compiled))
         self.assertEqual(result.stderr, '')
         self.assertEqual(json.loads(result.stdout), [
             'remote_common', 'file_tools', 'job_tools', 'project_tools', 'text_tools',
+            'remote_ws.sources.outline', 'remote_ws.sources.upload', 'remote_ws.worker_pool',
         ])
 
     def test_audit_guard_rejects_network_process_and_filesystem_mutations(self):

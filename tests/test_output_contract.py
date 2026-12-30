@@ -164,6 +164,7 @@ class OutputContractTests(unittest.TestCase):
                 if name == 'file_query' and returned and returned.returncode == 0:
                     continue
                 with self.subTest(tool=name, error=error, returned=returned), \
+                        mock.patch.dict(os.environ, {'REMOTE_WS_WORKER_IDLE_SEC': '0'}), \
                         mock.patch.object(self.entry.local_connection, 'is_connected', return_value=True), \
                         mock.patch.object(self.jobs, 'find_job', return_value=row), \
                         mock.patch.object(self.transport.subprocess, 'run', side_effect=error,
@@ -212,18 +213,29 @@ class OutputContractTests(unittest.TestCase):
 
     def test_file_defaults_and_explicit_maximums_reach_remote_payloads(self):
         cases = [
-            ('list', {}, dict(offset=0, limit=25), dict(offset=2, limit=1000)),
+            ('list', {}, dict(offset=0, limit=25, compact=True),
+             dict(offset=2, limit=1000, compact=False)),
             ('read', {}, dict(ranges=[dict(start_line=1, max_lines=100)], compact=True,
                              multi_range=False, max_chars=3000),
              dict(max_lines=1000, max_chars=20000, compact=False)),
+            ('outline', {}, dict(max_chars=2500, include_sha256=False),
+             dict(max_chars=20000, include_sha256=True)),
             ('search', dict(query='needle'),
-             dict(context_lines=0, limit=8, max_chars=1800, include_sha256=False),
+             dict(query='needle', context_lines=0, limit=8, max_chars=1800, include_sha256=False),
+             dict(context_lines=10, limit=100, max_chars=12000, include_sha256=True)),
+            ('search', dict(queries=['alpha', 'beta']),
+             dict(queries=['alpha', 'beta'], context_lines=0, limit=8, max_chars=1800, include_sha256=False),
              dict(context_lines=10, limit=100, max_chars=12000, include_sha256=True)),
             ('project', {}, dict(depth=2, offset=0, limit=60, max_chars=4000),
              dict(depth=10, offset=2, limit=500, max_chars=20000)),
             ('project', dict(files=[dict(path='main.py')]),
              dict(files=[dict(path='main.py', start_line=1, max_lines=120)], max_chars=4000),
              dict(files=[dict(path='main.py', start_line=3, max_lines=2000)], max_chars=20000)),
+            ('project', dict(files=[dict(path='main.py', ranges=[dict(start_line=1, max_lines=10)])]),
+             dict(files=[dict(path='main.py', ranges=[dict(start_line=1, max_lines=10)])], max_chars=4000),
+             dict(files=[dict(path='main.py', ranges=[dict(start_line=1, max_lines=10),
+                                                      dict(start_line=20, max_lines=1990)])],
+                  max_chars=20000)),
         ]
         for action, extra, defaults, expanded in cases:
             with self.subTest(action=action, extra=extra), mock.patch.object(

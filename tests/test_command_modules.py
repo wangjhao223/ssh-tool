@@ -19,6 +19,7 @@ MCP = ROOT / 'mcp'
 EXPECTED_TOOLS = {
     'get_guide', 'connection_query', 'resource_query', 'exec', 'job_query',
     'job_control', 'file_query', 'workspace_write', 'download_query', 'download_control',
+    'upload_query', 'upload_control', 'shell_query', 'shell_control',
 }
 
 
@@ -61,7 +62,7 @@ class CommandModuleTests(unittest.TestCase):
         self.start_patch(mock.patch.dict(sys.modules))
         names = {'local_connection', 'file_tools', 'job_tools', 'project_tools',
                  'text_tools', 'guide_tools', 'remote_common', 'remote_ws_mcp',
-                 'download_worker', 'remote_ws'}
+                 'download_worker', 'upload_worker', 'remote_ws'}
         for name in list(sys.modules):
             if name in names or name.startswith('remote_ws.'):
                 del sys.modules[name]
@@ -653,7 +654,7 @@ class CommandModuleTests(unittest.TestCase):
         responses = [by_id[key] for key in (1, 2, 3, 4, 5, None)]
         self.assertEqual(responses[0]['result']['protocolVersion'], '2025-06-18')
         tools = responses[1]['result']['tools']
-        self.assertEqual(len(tools), 10)
+        self.assertEqual(len(tools), 14)
         self.assertEqual({tool['name'] for tool in tools}, EXPECTED_TOOLS)
         self.assertFalse(responses[2]['result']['isError'])
         self.assertIn('protocol output', responses[2]['result']['content'][0]['text'])
@@ -711,6 +712,11 @@ class CommandModuleTests(unittest.TestCase):
                 mock.patch.object(sys, 'argv', [str(MCP / 'download_worker.py'), 'f' * 32, '17']):
             runpy.run_path(str(MCP / 'download_worker.py'), run_name='__main__')
         worker.assert_called_once_with('f' * 32, 17)
+        upload_stream = importlib.import_module('remote_ws.upload_stream')
+        with mock.patch.object(upload_stream, 'worker') as uworker, \
+                mock.patch.object(sys, 'argv', [str(MCP / 'upload_worker.py'), 'e' * 32, '19']):
+            runpy.run_path(str(MCP / 'upload_worker.py'), run_name='__main__')
+        uworker.assert_called_once_with('e' * 32, 19)
 
 
 if __name__ == '__main__':

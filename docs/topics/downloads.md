@@ -28,4 +28,4 @@ cancel 核对本地进程身份，以 pidfd 停 worker，保留部分文件，�
 
 记录/部分文件留在当前池目录 .jobs，固定最初服务器及 roots 快照，改默认服务器或当前配置不改变来源；重启 MCP/新对话可继续查询。硬中断后只信最后持久化且校验通过的前缀，worker 验证后才丢弃未保存尾部；MCP 退出通常继续，WSL 退出会中断。状态不明先查，不重复启动或取消。
 
-action 显式必填；download_control 的 start 需 remote_path，cancel/resume 需 task_id；download_query 的 status 需 task_id。上述均是对应工具的 action 分支，不是独立公开工具。未知/跨分支参数拒绝。无上传/整目录下载/删除工具，不部署服务器辅助文件。记录/锁/fd/PID 核验与 protocol=1 字节流保持兼容，细节和完整参数见 maintenance。
+action 显式必填；download_control 的 start 需 remote_path，cancel/resume 需 task_id；download_query 的 status 需 task_id。上述均是对应工具的 action 分支，不是独立公开工具。未知/跨分支参数拒绝。大文件/二进制上传见 `uploads` 主题（`upload_control`）；无整目录下载/删除工具，不部署服务器辅助文件。记录/锁/fd/PID 核验与 protocol=1 字节流保持兼容，细节和完整参数见 maintenance。

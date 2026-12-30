@@ -56,7 +56,12 @@ def file_call(operation, args):
     roots = roots_config(context=context)
     payload = dict(operation=operation, roots=roots, path=request_path(args.get('path'), roots))
     if operation == 'list':
-        payload.update(offset=integer(args, 'offset', 0, 0, 2**63-1), limit=integer(args, 'limit', 25, 1, 1000))
+        compact = args.get('compact', True)
+        if type(compact) is not bool:
+            raise FileToolError('compact 必须是布尔值')
+        payload.update(offset=integer(args, 'offset', 0, 0, 2**63-1),
+                       limit=integer(args, 'limit', 25, 1, 1000),
+                       compact=compact)
     elif operation == 'read':
         compact=args.get('compact',True)
         if type(compact) is not bool:
@@ -174,20 +179,86 @@ def validate_arguments(args, types, required, label):
             raise FileToolError(f'{label} 参数 {key} 类型无效')
 
 
+def validate_search_query(value, label='query'):
+    if type(value) is not str or not value or len(value) > 256 or '\n' in value or '\x00' in value:
+        raise FileToolError(f'{label} 必须是 1–256 字符的单行字面关键词')
+    return value
+
+
+def validate_search_queries(queries):
+    if not isinstance(queries, list) or not 1 <= len(queries) <= 6:
+        raise FileToolError('queries 须含 1–6 个单行字面关键词')
+    for item in queries:
+        validate_search_query(item, 'queries 每项')
+    return list(dict.fromkeys(queries))
+
+
+def validate_project_ranges(ranges):
+    if not isinstance(ranges, list) or not 1 <= len(ranges) <= 4:
+        raise FileToolError('files 项的 ranges 须含 1–4 个 start_line/max_lines 行段')
+    values = []
+    for item in ranges:
+        validate_arguments(item, dict(start_line=int, max_lines=int),
+                           ['start_line', 'max_lines'], 'files ranges 行段')
+        values.append(dict(
+            start_line=integer(item, 'start_line', 1, 1, 2**63-1),
+            max_lines=integer(item, 'max_lines', 120, 1, 2000),
+        ))
+    if sum(r['max_lines'] for r in values) > 2000 or any(
+        values[i]['start_line'] < values[i-1]['start_line'] + values[i-1]['max_lines']
+        for i in range(1, len(values))
+    ):
+        raise FileToolError('files 项的 ranges 须按顺序且不重叠，总计最多 2000 行')
+    return values
+
+
+def outline_file(args):
+    include_sha256 = args.get('include_sha256', False)
+    if type(include_sha256) is not bool:
+        raise FileToolError('include_sha256 必须是布尔值')
+    context = config.resolve_context(args.get('server'))
+    server = context['SERVER']
+    roots = roots_config(context=context)
+    payload = dict(
+        operation='outline',
+        roots=roots,
+        path=request_path(args.get('path'), roots),
+        max_chars=integer(args, 'max_chars', 2500, 256, 20000),
+        include_sha256=include_sha256,
+    )
+    from remote_ws.sources import outline
+    value = dict(transport.remote_json(server, payload, source=outline.REMOTE_SOURCE))
+    value.pop('ok', None)
+    text = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    if len(text) > MAX_TEXT:
+        raise FileToolError('骨架输出过长，请缩小 max_chars')
+    return text
+
+
 def file_query(args):
     branches = {
-        'list': dict(offset=int, limit=int),
+        'list': dict(offset=int, limit=int, compact=bool),
         'read': dict(start_line=int, max_lines=int, ranges=list, max_chars=int, compact=bool),
-        'search': dict(query=str, file_glob=str, context_lines=int, limit=int, max_chars=int,
-                       case_sensitive=bool, include_sha256=bool, files_only=bool),
+        'search': dict(query=str, queries=list, file_glob=str, context_lines=int, limit=int,
+                       max_chars=int, case_sensitive=bool, include_sha256=bool, files_only=bool),
         'project': dict(files=list, depth=int, offset=int, limit=int, max_chars=int),
+        'outline': dict(max_chars=int, include_sha256=bool),
     }
     action = args.get('action') if isinstance(args, dict) else None
     if not isinstance(action, str) or action not in branches:
-        raise FileToolError('action 必填，且必须是 list/read/search/project')
-    required = ['action', 'path'] + (['query'] if action == 'search' else [])
+        raise FileToolError('action 必填，且必须是 list/read/search/project/outline')
+    required = ['action', 'path']
     validate_arguments(args, dict(action=str, path=str, server=str, **branches[action]),
                        required, f'action={action}')
+    if action == 'search':
+        has_query = 'query' in args
+        has_queries = 'queries' in args
+        if has_query == has_queries:
+            raise FileToolError('action=search 须且仅须提供 query 或 queries 之一')
+        if has_query:
+            validate_search_query(args['query'], 'query')
+        else:
+            validate_search_queries(args['queries'])
     if 'ranges' in args:
         for item in args['ranges']:
             validate_arguments(item, dict(start_line=int, max_lines=int),
@@ -195,11 +266,20 @@ def file_query(args):
     if 'files' in args:
         if set(args) & {'depth', 'offset', 'limit'}:
             raise FileToolError('files 不与 depth/offset/limit 混用')
+        if not 1 <= len(args['files']) <= 8:
+            raise FileToolError('files 须有 1–8 个项目相对文件行段')
         for item in args['files']:
-            validate_arguments(item, dict(path=str, start_line=int, max_lines=int), ['path'], 'files 行段')
+            validate_arguments(item, dict(path=str, start_line=int, max_lines=int, ranges=list),
+                               ['path'], 'files 行段')
+            if 'ranges' in item:
+                if 'start_line' in item or 'max_lines' in item:
+                    raise FileToolError('files 项的 ranges 不与 start_line/max_lines 混用')
+                validate_project_ranges(item['ranges'])
     parameters = {key: value for key, value in args.items() if key != 'action'}
     if action in ('list', 'read'):
         return file_call(action, parameters)
+    if action == 'outline':
+        return outline_file(parameters)
     if action == 'search':
         import text_tools
         return text_tools.search_text(parameters)

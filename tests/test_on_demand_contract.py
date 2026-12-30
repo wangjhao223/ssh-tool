@@ -89,7 +89,7 @@ class OnDemandContractTests(unittest.TestCase):
         self.assertEqual(list(self.base.rglob('__pycache__')), [])
 
     def write_guide(self, lines):
-        topics = {'connection', 'files', 'downloads', 'jobs', 'troubleshooting', 'environment', 'maintenance'}
+        topics = {'connection', 'files', 'downloads', 'uploads', 'jobs', 'shell', 'troubleshooting', 'environment', 'maintenance'}
         for topic in topics:
             (self.topic_dir / (topic + '.md')).write_text(''.join(lines), encoding='utf-8')
 
@@ -306,7 +306,7 @@ class OnDemandContractTests(unittest.TestCase):
                                      for path in reads), reads)
 
     def test_other_topics_reject_server_argument(self):
-        for topic in ('index', 'connection', 'files', 'downloads', 'jobs', 'troubleshooting', 'maintenance'):
+        for topic in ('index', 'connection', 'files', 'downloads', 'uploads', 'jobs', 'shell', 'troubleshooting', 'maintenance'):
             with self.subTest(topic=topic), self.observed_reads() as reads:
                 with self.assertRaises(self.files.FileToolError):
                     self.guide(topic=topic, server='alpha')

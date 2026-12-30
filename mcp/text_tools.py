@@ -52,7 +52,16 @@ def candidates(p):
 try:
     root = guarded(a['path'])
     results = []
-    query = a['query'] if a['case_sensitive'] else a['query'].casefold()
+    sensitive = a['case_sensitive']
+    multi = 'queries' in a
+    if multi:
+        raw_queries = list(dict.fromkeys(a['queries']))
+        if not raw_queries:
+            raise ValueError('queries 不能为空')
+        needles = [(q, q if sensitive else q.casefold()) for q in raw_queries]
+    else:
+        q = a['query']
+        needles = [(q, q if sensitive else q.casefold())]
     for candidate in candidates(root):
         if reason:
             break
@@ -79,15 +88,19 @@ try:
                 text=raw.decode('utf-8')
             except UnicodeDecodeError:
                 skipped['binary'] += 1; continue
-            intervals=[];hit_lines=[]
+            intervals=[];hit_lines=[];file_matched=set()
             for number,line in enumerate(io.StringIO(text),1):
                 if number%256 == 0 and time.monotonic()>=deadline:
                     reason='time_limit'; break
-                if query in (line if a['case_sensitive'] else line.casefold()):
+                hay=line if sensitive else line.casefold()
+                matched_here=[orig for orig,needle in needles if needle in hay]
+                if matched_here:
                     if matches>=a['limit']:
                         reason='match_limit'; break
                     matches += 1
                     hit_lines.append(number)
+                    if multi:
+                        file_matched.update(matched_here)
                     start,end=max(1,number-a['context_lines']),number+a['context_lines']
                     if intervals and start<=intervals[-1][1]+1:
                         intervals[-1][1]=max(intervals[-1][1],end)
@@ -99,6 +112,8 @@ try:
                 if not same(f,p,parent,identity(s)):
                     raise ValueError('搜索期间文件发生变化，请重新搜索')
                 hit=dict(path=p,match_lines=hit_lines)
+                if multi:
+                    hit['matched_queries']=sorted(file_matched)
                 if a.get('include_sha256'):
                     hit['sha256']=hashlib.sha256(raw).hexdigest() if s.st_size<=LIMIT else None
                 cost=len(json.dumps(hit,ensure_ascii=False,separators=(',',':')))
@@ -123,6 +138,8 @@ try:
                 raise ValueError('搜索期间文件发生变化，请重新搜索')
             if blocks:
                 hit=dict(path=p,match_lines=hit_lines,blocks=blocks)
+                if multi:
+                    hit['matched_queries']=sorted(file_matched)
                 if a.get('include_sha256'):
                     hit['sha256']=hashlib.sha256(raw).hexdigest() if s.st_size<=LIMIT else None
                 results.append(hit)
@@ -146,11 +163,18 @@ except Exception as error:
 '''
 
 def search_text(args):
-    query=args.get('query')
+    has_query='query' in args
+    has_queries='queries' in args
+    if has_query == has_queries:
+        raise file_tools.FileToolError('query 与 queries 互斥，且必须提供其一')
+    if has_query:
+        query=file_tools.validate_search_query(args.get('query'),'query')
+        queries=None
+    else:
+        query=None
+        queries=file_tools.validate_search_queries(args.get('queries'))
     pattern=args.get('file_glob','*')
     sensitive=args.get('case_sensitive',True)
-    if not isinstance(query,str) or not query or len(query)>256 or '\n' in query or '\x00' in query:
-        raise file_tools.FileToolError('query 必须是 1–256 字符的单行字面关键词')
     if not isinstance(pattern,str) or not pattern or len(pattern)>128 or '/' in pattern or '\x00' in pattern:
         raise file_tools.FileToolError('file_glob 必须是文件名通配符，如 *.py')
     if type(sensitive) is not bool:
@@ -165,12 +189,16 @@ def search_text(args):
     server=context['SERVER']
     roots=file_tools.roots_config(context=context)
     payload=dict(operation='search',roots=roots,path=file_tools.request_path(args.get('path'),roots),
-                 query=query,file_glob=pattern,case_sensitive=sensitive,include_sha256=include_sha256,
+                 file_glob=pattern,case_sensitive=sensitive,include_sha256=include_sha256,
                  files_only=files_only,
                  context_lines=file_tools.integer(args,'context_lines',0,0,10),
                  limit=file_tools.integer(args,'limit',8,1,100),
                  max_chars=file_tools.integer(args,'max_chars',1800,256,12000))
-    value=transport.remote_json(server,payload,source=REMOTE_SOURCE)
+    if queries is not None:
+        payload['queries']=queries
+    else:
+        payload['query']=query
+    value=dict(transport.remote_json(server,payload,source=REMOTE_SOURCE))
     value.pop('ok',None)
     text=json.dumps(value,ensure_ascii=False,separators=(',',':'))
     if len(text)>file_tools.MAX_TEXT:

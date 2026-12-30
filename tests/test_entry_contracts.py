@@ -13,6 +13,7 @@ MCP = ROOT / 'mcp'
 EXPECTED_TOOLS = {
     'get_guide', 'connection_query', 'resource_query', 'exec', 'job_query',
     'job_control', 'file_query', 'workspace_write', 'download_query', 'download_control',
+    'upload_query', 'upload_control', 'shell_query', 'shell_control',
 }
 
 
@@ -118,11 +119,13 @@ class EntryContractTests(unittest.TestCase):
         self.assertIsInstance(initialized['serverInfo']['version'], str)
         self.assertIn('tools', initialized['capabilities'])
         names = [tool['name'] for tool in responses[1]['result']['tools']]
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 14)
         self.assertEqual(set(names), EXPECTED_TOOLS)
         schemas = {tool['name']: tool['inputSchema'] for tool in responses[1]['result']['tools']}
         self.assertEqual(schemas['job_query']['required'], ['action'])
         self.assertEqual(schemas['download_query']['required'], ['action'])
+        self.assertEqual(schemas['upload_query']['required'], ['action'])
+        self.assertEqual(schemas['upload_control']['required'], ['action'])
         for schema in schemas.values():
             self.assertNotIn('oneOf', schema)
             self.assertFalse(schema['additionalProperties'])
@@ -185,17 +188,23 @@ class EntryContractTests(unittest.TestCase):
             'sys.path.insert(0, sys.argv[1])\n'
             'sources = [("remote_common", "SOURCE"), ("file_tools", "REMOTE_SOURCE"),\n'
             '           ("job_tools", "REMOTE_SOURCE"), ("project_tools", "REMOTE_SOURCE"),\n'
-            '           ("text_tools", "REMOTE_SOURCE")]\n'
+            '           ("text_tools", "REMOTE_SOURCE"),\n'
+            '           ("remote_ws.sources.outline", "REMOTE_SOURCE"),\n'
+            '           ("remote_ws.sources.upload", "REMOTE_SOURCE"),\n'
+            '           ("remote_ws.worker_pool", "WORKER_LOOP_TEMPLATE")]\n'
             'for name, attribute in sources:\n'
             '    source = getattr(importlib.import_module(name), attribute)\n'
             '    assert isinstance(source, str) and source.strip(), name\n'
             '    compile(source, "<" + name + "." + attribute + ">", "exec")\n'
+            'pool = importlib.import_module("remote_ws.worker_pool")\n'
+            'compile(pool.worker_source(120.0), "<remote_ws.worker_pool.worker_source>", "exec")\n'
             'print(json.dumps([name for name, attribute in sources]))\n'
         )
         result = self.run_python('-c', script, str(MCP))
         self.assert_success(result)
         self.assertEqual(json.loads(result.stdout), [
             'remote_common', 'file_tools', 'job_tools', 'project_tools', 'text_tools',
+            'remote_ws.sources.outline', 'remote_ws.sources.upload', 'remote_ws.worker_pool',
         ])
 
 

@@ -2,7 +2,23 @@
 
 # This source uses only modules already in the remote Python standard library.
 SOURCE = r'''
-import os, sys, json, stat, hashlib, codecs, difflib
+import os, sys, json, stat
+
+class _LazyMod:
+    __slots__ = ('_n', '_m')
+    def __init__(self, n):
+        self._n = n
+        self._m = None
+    def __getattr__(self, k):
+        m = self._m
+        if m is None:
+            m = __import__(self._n)
+            self._m = m
+        return getattr(m, k)
+
+hashlib = _LazyMod('hashlib')
+codecs = _LazyMod('codecs')
+difflib = _LazyMod('difflib')
 LIMIT = 4 * 1024 * 1024
 CAP = 24000
 published = False

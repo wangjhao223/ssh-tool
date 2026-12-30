@@ -44,7 +44,8 @@ class McpConcurrencyAndAnnotationsTests(unittest.TestCase):
         self.patch(mock.patch.dict(sys.modules))
         for name in list(sys.modules):
             if name in ('remote_ws_mcp', 'local_connection', 'file_tools', 'job_tools',
-                        'guide_tools', 'project_tools', 'text_tools', 'remote_common', 'remote_ws') \
+                        'guide_tools', 'project_tools', 'text_tools', 'shell_tools',
+                        'remote_common', 'remote_ws') \
                     or name.startswith('remote_ws.'):
                 del sys.modules[name]
         self.entry = importlib.import_module('remote_ws_mcp')
@@ -56,16 +57,18 @@ class McpConcurrencyAndAnnotationsTests(unittest.TestCase):
 
     def test_handshake_and_tools_list_avoid_eager_runtime_imports(self):
         self.assertFalse(self.entry._RUNTIME_LOADED)
-        for mod_name in ('local_connection', 'file_tools', 'job_tools', 'guide_tools',
-                         'text_tools', 'project_tools', 'remote_ws.commands', 'remote_ws.transport'):
+        lazy_mods = ('local_connection', 'file_tools', 'job_tools', 'guide_tools',
+                     'text_tools', 'project_tools', 'shell_tools',
+                     'remote_ws.commands', 'remote_ws.transport', 'remote_ws.shell_sessions',
+                     'remote_ws.uploads', 'remote_ws.upload_state', 'remote_ws.upload_stream')
+        for mod_name in lazy_mods:
             self.assertNotIn(mod_name, sys.modules)
         init_res = self.entry.handle({'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}})
         self.assertEqual(init_res['serverInfo']['name'], 'remote-ws')
         tools_res = self.entry.handle({'method': 'tools/list'})
-        self.assertEqual(len(tools_res['tools']), 10)
+        self.assertEqual(len(tools_res['tools']), 14)
         self.assertFalse(self.entry._RUNTIME_LOADED)
-        for mod_name in ('local_connection', 'file_tools', 'job_tools', 'guide_tools',
-                         'text_tools', 'project_tools', 'remote_ws.commands', 'remote_ws.transport'):
+        for mod_name in lazy_mods:
             self.assertNotIn(mod_name, sys.modules)
 
         # Schema metadata stays synchronized with runtime modules once loaded
@@ -78,16 +81,23 @@ class McpConcurrencyAndAnnotationsTests(unittest.TestCase):
             sorted(files.ACTIVE | {'completed', 'cancelled', 'interrupted'}),
         )
 
-    def test_all_ten_tools_expose_mcp_standard_annotations(self):
+    def test_all_fourteen_tools_expose_mcp_standard_annotations(self):
         tools = self.entry.handle({'method': 'tools/list'})['tools']
-        self.assertEqual(len(tools), 10)
+        self.assertEqual(len(tools), 14)
         by_name = {tool['name']: tool for tool in tools}
-        read_only = {'get_guide', 'connection_query', 'resource_query', 'job_query', 'file_query', 'download_query'}
-        write_ctrl = {'exec', 'job_control', 'workspace_write', 'download_control'}
-        self.assertEqual(set(by_name), read_only | write_ctrl)
+        read_only = {'get_guide', 'connection_query', 'resource_query', 'job_query',
+                     'file_query', 'download_query', 'upload_query'}
+        read_only_cursor = {'shell_query'}
+        write_ctrl = {'exec', 'job_control', 'workspace_write', 'download_control',
+                      'upload_control', 'shell_control'}
+        self.assertEqual(set(by_name), read_only | read_only_cursor | write_ctrl)
         for name in read_only:
             self.assertEqual(by_name[name]['annotations'], {
                 'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True,
+            }, name)
+        for name in read_only_cursor:
+            self.assertEqual(by_name[name]['annotations'], {
+                'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': False,
             }, name)
         for name in write_ctrl:
             self.assertEqual(by_name[name]['annotations'], {

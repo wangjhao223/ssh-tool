@@ -5,6 +5,7 @@ import os
 import selectors
 import shlex
 import subprocess
+import sys
 import time
 
 import local_connection as connection
@@ -116,6 +117,19 @@ def ssh_run(name, script, timeout, max_output_chars=None):
             f"超过 {timeout}s 未结束，状态不确定：先用 job_query(action=list/tail) 查任务/日志，勿重跑；长任务用 job_control(action=start)。"
             f"已收到的输出:\n{truncate(out)}")
     if rc == 255:
+        connection.invalidate_connection_cache(host)
+        pool = sys.modules.get("remote_ws.worker_pool")
+        if pool is not None:
+            try:
+                pool.discard_server(name)
+            except Exception:  # noqa: BLE001
+                pass
+        shell_mod = sys.modules.get("remote_ws.shell_sessions")
+        if shell_mod is not None:
+            try:
+                shell_mod.discard_server(name)
+            except Exception:  # noqa: BLE001
+                pass
         classified = connection.classify_ssh_error(err)
         if classified:
             code, summary = classified
@@ -171,15 +185,52 @@ def ensure_login(server):
 
 def ssh_command(server, source):
     return connection.ssh_args() + ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                                    "srv-" + server, "python3 -c " + shlex.quote(source)]
+                                    "srv-" + server, "python3 -S -B -c " + shlex.quote(source)]
+
+
+def _worker_idle_sec():
+    raw = os.environ.get("REMOTE_WS_WORKER_IDLE_SEC", "").strip()
+    if not raw:
+        return 120.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    if not (value > 0.0) or value == float("inf"):
+        return 0.0
+    return min(value, 3600.0)
+
+
+def _invalidate_on_disconnect(server, rc, classified):
+    if rc == 255 or classified is not None:
+        connection.invalidate_connection_cache("srv-" + server)
+        pool = sys.modules.get("remote_ws.worker_pool")
+        if pool is not None:
+            try:
+                pool.discard_server(server)
+            except Exception:  # noqa: BLE001
+                pass
+        shell_mod = sys.modules.get("remote_ws.shell_sessions")
+        if shell_mod is not None:
+            try:
+                shell_mod.discard_server(server)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def remote_json(server, payload, timeout=120, *, source):
     ensure_login(server)
+    idle_sec = _worker_idle_sec()
     try:
-        command = ssh_command(server, source)
-        result = subprocess.run(command, input=json.dumps(payload).encode(),
-                                capture_output=True, timeout=timeout)
+        if idle_sec > 0.0:
+            from remote_ws import worker_pool
+            rc, stdout, stderr = worker_pool.execute(
+                server, payload, timeout=timeout, source=source, idle_sec=idle_sec)
+        else:
+            command = ssh_command(server, source)
+            result = subprocess.run(command, input=json.dumps(payload).encode(),
+                                    capture_output=True, timeout=timeout)
+            rc, stdout, stderr = result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired as error:
         message = {'edit': '编辑执行状态不确定，请用 file_query(action=read) 重新读取确认结果，不得自动重写',
                    'create': '新建文件状态不确定，请用 file_query(action=read) 或 list 确认，不得自动重写',
@@ -187,12 +238,15 @@ def remote_json(server, payload, timeout=120, *, source):
                        payload['operation'], '读取超时，请先用 connection_query(action=diagnose) 诊断连接')
         raise FileToolError(message) from error
     try:
-        value = json.loads(result.stdout)
+        value = json.loads(stdout)
+        if not isinstance(value, dict):
+            raise ValueError('expected JSON object')
     except (ValueError, UnicodeDecodeError) as error:
         extra = {'edit': '；编辑状态不确定，请用 file_query(action=read) 重新读取，不自动重写',
                  'create': '；新建文件状态不确定，请用 file_query(action=read) 或 list 确认，不自动重写',
                  'stop': '；停止状态不确定，请先用 job_query(action=list) 查询，不自动重复停止'}.get(payload['operation'], '')
-        classified = connection.classify_ssh_error(result.stderr.decode('utf-8', 'replace'))
+        classified = connection.classify_ssh_error(stderr.decode('utf-8', 'replace'))
+        _invalidate_on_disconnect(server, rc, classified)
         raise FileToolError((f"[{classified[0]}] {classified[1]}" if classified
                              else "远端 Python 不可用或响应中断，请用 connection_query(action=diagnose) 检查") + extra) from error
     if not value.get('ok'):

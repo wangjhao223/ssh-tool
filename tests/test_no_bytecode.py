@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 from pathlib import Path
@@ -114,6 +115,23 @@ class NoBytecodeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.run_bash('-c', 'SERVER=fixture\n' + calls[0]), [['preflight', 'fixture']])
         self.assertFalse(self.ssh_log.exists())
+
+    def test_upload_worker_launch_uses_dash_b(self):
+        tree = ast.parse((ROOT / 'mcp' / 'remote_ws' / 'uploads.py').read_text(encoding='utf-8'))
+        found = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == 'start_worker':
+                for call in ast.walk(node):
+                    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                            and call.func.attr == 'Popen' and call.args
+                            and isinstance(call.args[0], ast.List)):
+                        items = call.args[0].elts
+                        self.assertGreaterEqual(len(items), 3)
+                        self.assertIsInstance(items[1], ast.Constant)
+                        self.assertEqual(items[1].value, '-B')
+                        self.assertIn('upload_worker.py', ast.unparse(items[2]))
+                        found = True
+        self.assertTrue(found, 'start_worker Popen call for upload_worker.py not found')
 
 
 if __name__ == '__main__':

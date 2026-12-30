@@ -30,15 +30,16 @@ BRANCHES = {
         'stop': ({'job': 'a' * 32}, {'project': 'research', 'force': False}),
     },
     'file_query': {
-        'list': ({'path': 'research'}, {'offset': 0, 'limit': 50}),
+        'list': ({'path': 'research'}, {'offset': 0, 'limit': 50, 'compact': True}),
         'read': ({'path': 'research/app.py'}, {'start_line': 1, 'max_lines': 200,
                                             'max_chars': 6000, 'compact': True}),
         'search': ({'path': 'research', 'query': 'needle'},
-                   {'file_glob': '*.py', 'context_lines': 2, 'limit': 20,
+                   {'queries': ['needle'], 'file_glob': '*.py', 'context_lines': 2, 'limit': 20,
                     'max_chars': 6000, 'case_sensitive': True, 'include_sha256': False,
                     'files_only': False}),
         'project': ({'path': 'research'}, {'depth': 4, 'offset': 0, 'limit': 150,
                                          'max_chars': 12000}),
+        'outline': ({'path': 'research/app.py'}, {'max_chars': 2500, 'include_sha256': False}),
     },
     'workspace_write': {
         'edit': ({'path': 'research/app.py', 'expected_sha256': 'a' * 64,
@@ -67,6 +68,22 @@ BRANCHES = {
         'list': ({}, {'state': 'completed', 'offset': 0, 'limit': 10, 'verbose': False}),
         'status': ({'task_id': 'a' * 32}, {'wait_sec': 0, 'verbose': False,
                                         'verify_local': False}),
+    },
+    'upload_query': {
+        'list': ({}, {'state': 'completed', 'offset': 0, 'limit': 10, 'verbose': False}),
+        'status': ({'task_id': 'a' * 32}, {'wait_sec': 0, 'verbose': False}),
+    },
+    'upload_control': {
+        'start': ({'local_path': 'model.bin', 'remote_path': 'research/model.bin'},
+                  {'server': 'alpha', 'create_parents': True, 'executable': False}),
+        'cancel': ({'task_id': 'a' * 32}, {}),
+        'resume': ({'task_id': 'a' * 32}, {}),
+    },
+    'shell_query': {
+        'list': ({}, {}),
+        'read': ({'session_id': 'sh_0123abcd'}, {'cursor': 0, 'max_chars': 4000, 'tail': False,
+                                                 'raw': False, 'wait_ms': 0, 'idle_ms': 250,
+                                                 'expect': 'ready'}),
     },
 }
 
@@ -162,14 +179,17 @@ class ConvergedToolTests(unittest.TestCase):
                 check(schema['items'])
 
         tools = self.entry.handle({'method': 'tools/list'})['tools']
-        self.assertEqual(len(tools), 10)
+        self.assertEqual(len(tools), 14)
         for tool in tools:
             self.assertNotIn('deferred', tool)
             self.assertNotIn('defer_loading', tool)
             check(tool['inputSchema'])
         schemas = {tool['name']: tool['inputSchema'] for tool in tools}
-        for name in ('exec', 'job_control'):
+        for name in ('exec', 'job_control', 'shell_control'):
             self.assertEqual(schemas[name]['properties']['confirmed'], {'type': 'boolean'})
+        self.assertEqual(schemas['shell_control']['required'], ['action'])
+        self.assertEqual(schemas['shell_control']['properties']['action']['enum'],
+                         ['open', 'write', 'resize', 'close'])
         for name, branches in BRANCHES.items():
             selector = 'resource' if name == 'resource_query' else 'action'
             required = [selector, 'path'] if name == 'file_query' else [selector]
@@ -197,7 +217,7 @@ class ConvergedToolTests(unittest.TestCase):
                 valid = dict(required, **{selector: action})
                 rejected = all_fields - set(required) - set(optional)
                 rejected.add('unknown')
-                if name in ('download_query',):
+                if name in ('download_query', 'upload_query'):
                     rejected.add('server')
                 for field in rejected:
                     for value in (None, False):
@@ -252,17 +272,34 @@ class ConvergedToolTests(unittest.TestCase):
         login.assert_not_called()
 
     def test_file_branches_dispatch_and_preserve_arguments(self):
+        search_req, search_opt = BRANCHES['file_query']['search']
+        search_common = {k: v for k, v in search_opt.items() if k != 'queries'}
         cases = [
-            ('list', self.files, 'file_call', ('list',)),
-            ('read', self.files, 'file_call', ('read',)),
-            ('search', self.text, 'search_text', ()),
-            ('project', self.projects, 'read_project', ()),
+            ('list', self.files, 'file_call', ('list',),
+             dict(action='list', server='alpha', **BRANCHES['file_query']['list'][0],
+                  **BRANCHES['file_query']['list'][1])),
+            ('read', self.files, 'file_call', ('read',),
+             dict(action='read', server='alpha', **BRANCHES['file_query']['read'][0],
+                  **BRANCHES['file_query']['read'][1])),
+            ('search-query', self.text, 'search_text', (),
+             dict(action='search', server='alpha', **search_req, **search_common)),
+            ('search-queries', self.text, 'search_text', (),
+             dict(action='search', server='alpha', path='research',
+                  queries=['needle', 'other'], **search_common)),
+            ('project-index', self.projects, 'read_project', (),
+             dict(action='project', server='alpha', **BRANCHES['file_query']['project'][0],
+                  **BRANCHES['file_query']['project'][1])),
+            ('project-ranges', self.projects, 'read_project', (),
+             dict(action='project', server='alpha', path='research',
+                  files=[dict(path='app.py', ranges=[dict(start_line=1, max_lines=5)])],
+                  max_chars=4000)),
+            ('outline', self.files, 'outline_file', (),
+             dict(action='outline', server='alpha', **BRANCHES['file_query']['outline'][0],
+                  **BRANCHES['file_query']['outline'][1])),
         ]
-        for action, module, method, prefix in cases:
-            required, optional = BRANCHES['file_query'][action]
-            arguments = dict(action=action, server='alpha', **required, **optional)
+        for label, module, method, prefix, arguments in cases:
             original = copy.deepcopy(arguments)
-            with self.subTest(action=action), mock.patch.object(module, method, return_value='unchanged output') as handler:
+            with self.subTest(case=label), mock.patch.object(module, method, return_value='unchanged output') as handler:
                 result = self.call('file_query', arguments)
                 self.assertEqual(result, dict(content=[dict(type='text', text='unchanged output')], isError=False))
                 handler.assert_called_once_with(*prefix, {key: value for key, value in arguments.items() if key != 'action'})
@@ -289,6 +326,15 @@ class ConvergedToolTests(unittest.TestCase):
             ('file_query', dict(action='project', path='a', files=[{}])),
             ('file_query', dict(action='project', path='a', files=[dict(path='b', unknown=False)])),
             ('file_query', dict(action='project', path='a', files=[dict(path='b')], depth=4)),
+            ('file_query', dict(action='project', path='a', files=[
+                dict(path='b', start_line=1, ranges=[dict(start_line=1, max_lines=1)])])),
+            ('file_query', dict(action='project', path='a', files=[dict(path='b', ranges=[{}])])),
+            ('file_query', dict(action='project', path='a', files=[
+                dict(path='b', ranges=[dict(start_line=1, max_lines=1, unknown=None)])])),
+            ('file_query', dict(action='search', path='a', query='x', queries=['y'])),
+            ('file_query', dict(action='search', path='a', queries=[])),
+            ('file_query', dict(action='search', path='a', queries=[1])),
+            ('file_query', dict(action='outline', path='a', compact=True)),
             ('workspace_write', dict(action='edit', path='a', expected_sha256='a' * 64, edits=[{}])),
             ('workspace_write', dict(action='edit', path='a', expected_sha256='a' * 64,
                                      edits=[dict(old_text='old', new_text='new', unknown=None)])),
@@ -396,7 +442,7 @@ class ConvergedToolTests(unittest.TestCase):
         project.mkdir(parents=True)
         data.mkdir()
         source = project / 'app.py'
-        source.write_text('needle old\nsecond line\n', encoding='utf-8')
+        source.write_text('def greet(name):\n    return "needle old"\nsecond line\n', encoding='utf-8')
         (self.config_dir / 'servers.d' / 'alpha.conf').write_text(
             f'CODE_ROOT={code}\nDATA_ROOT={data}\nCONDA_ROOT=/opt/conda\nCONDA_INIT=\n',
             encoding='utf-8')
@@ -415,31 +461,63 @@ class ConvergedToolTests(unittest.TestCase):
         with mock.patch.object(self.entry.transport, 'remote_json', side_effect=execute) as remote:
             listing = self.call('file_query', dict(action='list', path='research'))
             self.assertFalse(listing['isError'], listing)
-            self.assertEqual(json.loads(listing['content'][0]['text'])['entries'][0]['name'], 'app.py')
+            listing_val = json.loads(listing['content'][0]['text'])
+            self.assertIn('index', listing_val)
+            self.assertNotIn('entries', listing_val)
+            self.assertIn('file "app.py"', listing_val['index'])
+            legacy_list = self.call('file_query', dict(action='list', path='research', compact=False))
+            self.assertFalse(legacy_list['isError'], legacy_list)
+            self.assertEqual(json.loads(legacy_list['content'][0]['text'])['entries'][0]['name'], 'app.py')
+            outlined = self.call('file_query', dict(action='outline', path='research/app.py',
+                                                    include_sha256=True))
+            self.assertFalse(outlined['isError'], outlined)
+            outline_val = json.loads(outlined['content'][0]['text'])
+            self.assertEqual(outline_val['language'], 'python')
+            self.assertIn('def greet(name)', outline_val['outline'])
+            self.assertEqual(outline_val['symbols'], 1)
             read = self.call('file_query', dict(action='read', path='research/app.py',
-                                               ranges=[dict(start_line=1, max_lines=1)]))
+                                               ranges=[dict(start_line=2, max_lines=1)]))
             self.assertFalse(read['isError'], read)
             value = json.loads(read['content'][0]['text'])
-            self.assertEqual(value['blocks'][0]['text'], 'needle old\n')
+            self.assertEqual(value['blocks'][0]['text'], '    return "needle old"\n')
             digest = value['sha256']
+            self.assertEqual(outline_val['sha256'], digest)
             search = self.call('file_query', dict(action='search', path='research', query='needle'))
             self.assertFalse(search['isError'], search)
-            self.assertEqual(json.loads(search['content'][0]['text'])['matches'], 1)
+            search_val = json.loads(search['content'][0]['text'])
+            self.assertEqual(search_val['matches'], 1)
+            self.assertNotIn('matched_queries', search_val['files'][0])
+            multi_search = self.call('file_query', dict(action='search', path='research',
+                                                        queries=['needle', 'second']))
+            self.assertFalse(multi_search['isError'], multi_search)
+            multi_val = json.loads(multi_search['content'][0]['text'])
+            self.assertEqual(multi_val['matches'], 2)
+            self.assertEqual(multi_val['files'][0]['matched_queries'], ['needle', 'second'])
             index = self.call('file_query', dict(action='project', path='research'))
             self.assertFalse(index['isError'], index)
             self.assertIn('app.py', json.loads(index['content'][0]['text'])['index'])
             batch = self.call('file_query', dict(action='project', path='research',
-                                                files=[dict(path='app.py', start_line=2, max_lines=1)]))
+                                                files=[dict(path='app.py', start_line=3, max_lines=1)]))
             self.assertFalse(batch['isError'], batch)
             batch_value = json.loads(batch['content'][0]['text'])
             self.assertTrue(batch_value['complete'])
             self.assertEqual(batch_value['files'][0]['blocks'][0]['text'], 'second line\n')
+            multi_batch = self.call('file_query', dict(
+                action='project', path='research',
+                files=[dict(path='app.py', ranges=[
+                    dict(start_line=1, max_lines=1), dict(start_line=3, max_lines=1)])]))
+            self.assertFalse(multi_batch['isError'], multi_batch)
+            multi_batch_val = json.loads(multi_batch['content'][0]['text'])
+            self.assertTrue(multi_batch_val['complete'])
+            self.assertEqual([b['text'] for b in multi_batch_val['files'][0]['blocks']],
+                             ['def greet(name):\n', 'second line\n'])
             edited = self.call('workspace_write', dict(action='edit', path='research/app.py',
                                                        expected_sha256=digest,
                                                        edits=[dict(old_text='old', new_text='new')]))
             self.assertFalse(edited['isError'], edited)
-            self.assertEqual(source.read_text(encoding='utf-8'), 'needle new\nsecond line\n')
-            self.assertEqual(remote.call_count, 6)
+            self.assertEqual(source.read_text(encoding='utf-8'),
+                             'def greet(name):\n    return "needle new"\nsecond line\n')
+            self.assertEqual(remote.call_count, 10)
 
 
 if __name__ == '__main__':

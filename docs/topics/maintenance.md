@@ -1,27 +1,28 @@
 # 维护参考（按需阅读）
 
-操作优先见 connection/files/jobs/downloads/environment；此处集中内部职责、参数矩阵、配置历史、协议与验收。共享安装运行时只读，0.21.0 仅公开 10 工具（含 MCP 标准 `annotations` 与远端调用并发派发），使用 v3 独立服务器配置；不创建或保留优化备份，不读取或修改真实配置。
+操作优先见 connection/files/jobs/shell/downloads/uploads/environment；此处集中内部职责、参数矩阵、配置历史、协议与验收。共享安装运行时只读，0.22.0 仅公开 14 工具（含 MCP 标准 `annotations` 与远端调用并发派发），使用 v3 独立服务器配置；不创建或保留优化备份，不读取或修改真实配置。
 
-## 0.21.0 输出默认值与展开
+## 0.22.0 输出默认值与展开
 
 默认摘要不代表功能删除；显式预算/详情能力保留。以下是运行时默认值，工具 schema 不重复输出默认值/范围：
 
 - exec：max_output_chars=2000，最大 30000；job_query tail：lines=10、max_chars=2000，过滤上下文 context_lines=2。
-- file_query list：limit=25；read：max_lines=100、max_chars=3000、compact=true；workspace_write edit：include_diff=false，显式 true 查短 diff，差异预算 max_chars=1000。
-- file_query search：limit=8、context_lines=0、max_chars=1800；include_sha256=false、files_only=false（true 仅返回命中文件与行号）；skipped 仅保留非零项。
-- file_query project：depth=2、limit=60、max_chars=4000；files 每项 max_lines=120；零值统计字段省略。
+- file_query list：limit=25、compact=true（紧凑 index 行，compact=false 恢复 entries）；read：max_lines=100、max_chars=3000、compact=true；outline：max_chars=2500（最大 20000）、include_sha256=false；workspace_write edit：include_diff=false，显式 true 查短 diff，差异预算 max_chars=1000。
+- file_query search：limit=8、context_lines=0、max_chars=1800；include_sha256=false、files_only=false（true 仅返回命中文件与行号）；queries（1–6 项，与 query 互斥）单遍扫描去重并返回 matched_queries；skipped 仅保留非零项。
+- file_query project：depth=2、limit=60、max_chars=4000；files 每项默认 max_lines=120 或 ranges（1–4 段、总计最多 2000 行）；零值统计字段省略。
 - exec / job_query tail：自动折叠 `\r` 进度条覆盖刷屏（保留 `\r\n` 换行与原始字节游标）。
-- job_query list / download_query list：limit=5；verbose=false，显式 true 增加详情。
+- job_query list / download_query list / upload_query list：limit=5；verbose=false，显式 true 增加详情。
 - resource_query conda：details=false，只列已有环境；details=true 全量走单进程轻量 metadata 探测，显式指定 name 时才完整 import torch 探测 CUDA。
+- shell_query read / shell_control open, write：max_chars=4000（256–20000）、tail=false（与 cursor 互斥）、raw=false、idle_ms=250（0–5000）、cols=160（20–500）、rows=48（5–200）；wait_ms 默认 read=0 / open=1500 / write=2000（0–30000）；expect 长度 1–256（无 NUL）。
 - get_guide：start_line=1、max_lines=80（最大 200），正文按 JSON 转义后 6000 字符预算分页，响应另留有界元数据空间。workspace 默认摘要，verbose=true 增加名录和来源路径；environment 默认当前服务器操作摘要，不加载单机说明正文，仅 verbose=true 才读取并展开所选说明及来源详情，按 next_line 续读时保持该参数。
 
 read 的 ranges、project 的 files、分页/日志游标及更大显式预算均保留。next_line/next_offset/pending/more/incomplete 不能被忽略；局部任务只需覆盖相关依赖，不强制全项目通读。
 
 ## 工具与完整参数矩阵
 
-仅注册：get_guide、connection_query、resource_query、exec、job_query、job_control、file_query、workspace_write、download_query、download_control。
+仅注册：get_guide、connection_query、resource_query、exec、job_query、job_control、file_query、workspace_write、download_query、download_control、upload_query、upload_control、shell_query、shell_control。
 
-旧公开名 connect/status/diagnose/run_background/jobs/tail_log/stop_job/gpus/conda_envs/list_files/read_file/search_text/read_project/edit_file/init_project/download_file/download_status/list_downloads 均不注册、不分发、不作为隐藏别名；内部兼容函数不是 MCP 工具。登录由目标工具按需触发，手动登录使用本地连接脚本。下文 list/read/search/project/status 等均为相应工具的 action 分支，不是独立公开工具。
+旧公开名 connect/status/diagnose/run_background/jobs/tail_log/stop_job/gpus/conda_envs/list_files/read_file/search_text/read_project/edit_file/init_project/download_file/download_status/list_downloads 均不注册、不分发、不作为隐藏别名；内部兼容函数不是 MCP 工具。登录由目标工具按需触发，手动登录使用本地连接脚本。下文 list/read/search/project/outline/status 等均为相应工具的 action 分支，不是独立公开工具。
 
 选择器 action/resource 显式必填，不推断；未知值/参数、缺必需字段或跨分支参数（含 false/null）执行前拒绝。扁平 schema 保留 type/enum/required、嵌套结构与 additionalProperties=false；不使用 oneOf，不重复默认值/范围，但运行时仍检查类型和范围。
 
@@ -33,13 +34,17 @@ read 的 ranges、project 的 files、分页/日志游标及更大显式预算�
 - resource_query gpus：server；conda：server/name/details。
 - job_query list：server/project/limit/verbose；tail：job 必填，server/project/lines/cursor/max_chars/query/errors/context_lines。
 - job_control start：command/name 必填，server/project/cwd/conda_env/gpus/confirmed；stop：job 必填，server/project/force。
-- file_query list：path 必填，server/limit/offset；read：path 必填，server/start_line/max_lines/ranges/max_chars/compact。
-- file_query search：path/query 必填，server/file_glob/case_sensitive/context_lines/limit/include_sha256/files_only/max_chars；project：path 必填，server/files/depth/offset/limit/max_chars。
+- file_query list：path 必填，server/limit/offset/compact；read：path 必填，server/start_line/max_lines/ranges/max_chars/compact；outline：path 必填，server/max_chars/include_sha256。
+- file_query search：path 必填且 query/queries 互斥必填其一，server/file_glob/case_sensitive/context_lines/limit/include_sha256/files_only/max_chars；project：path 必填，server/files/depth/offset/limit/max_chars。
 - workspace_write edit：path/expected_sha256/edits 必填，server/include_diff/max_chars；create：path/content 必填，server/create_parents/executable；init：project 必填，server。
 - download_query list：state/offset/limit/verbose；status：task_id 必填，wait_sec/verbose/verify_local；两分支不接受 server。
 - download_control start：remote_path 必填，server/local_path；cancel/resume：仅 task_id 必填，沿用保存的服务器/路径。
+- upload_query list：state/offset/limit/verbose；status：task_id 必填，wait_sec/verbose；两分支不接受 server。
+- upload_control start：local_path/remote_path 必填，server/create_parents/executable；cancel/resume：仅 task_id 必填，沿用保存的服务器/路径/roots 快照。
+- shell_query list：server；read：session_id 必填，cursor/max_chars/tail/raw/wait_ms/idle_ms/expect。
+- shell_control open：server/command/cwd/conda_env/gpus/cols/rows/wait_ms/idle_ms/expect/max_chars/confirmed；write：session_id 必填且 text/keys 至少其一，raw/wait_ms/idle_ms/expect/max_chars/confirmed；resize：session_id/cols/rows 必填；close：session_id 必填。
 
-嵌套项：ranges 仅 start_line/max_lines 且均必填；files 每项 path 必填，可选 start_line/max_lines；edits 每项 old_text/new_text 均必填。ranges 不与外层 start_line/max_lines/compact=false 混用；project 的 files 不与 depth/offset/limit 混用。exec/start 的 confirmed 不是授权，越界仍先获明确同意，不能自动确认。
+嵌套项：ranges 仅 start_line/max_lines 且均必填；files 每项 path 必填，可选 start_line/max_lines 或 ranges（1–4 段、总计最多 2000 行，不与项内 start_line/max_lines 混用）；edits 每项 old_text/new_text 均必填。read 的 ranges 不与外层 start_line/max_lines/compact=false 混用；project 的 files 不与 depth/offset/limit 混用；search 的 query 与 queries 互斥。exec/start 的 confirmed 不是授权，越界仍先获明确同意，不能自动确认。
 
 ## 配置、目录与接入
 
@@ -58,7 +63,7 @@ v3 单机文件完整提供 CODE_ROOT/DATA_ROOT/CONDA_ROOT/CONDA_INIT，无初�
 
 选择顺序：server 参数 > REMOTE_WS_SERVER > DEFAULT_SERVER，无效报错、不回退；project 参数 > REMOTE_WS_PROJECT。项目 env 不扩大 roots，Conda 路径不是写入授权。只读 workspace 展示当前上下文，verbose=true 查名录和 tool/config/state/download_root/project_config/config_source 等来源详情，不读其他单机配置。workspace/environment 可查看未配置名录并返回 configured=false，roots/Conda 不补默认值；workspace 不返回 directories。名录和说明不是执行授权。
 
-每个本地用户只需在用户级 MCP 或 Antigravity 插件注册一次，以 `${PLUGIN_ROOT}` 或绝对路径引用 mcp/remote_ws_mcp.py，Python args 含 -B/-u；业务项目不要求单独配置 MCP。用户级注册对所有项目全局可见，客户端可按工具粒度配置 eager/lazy（如核心 7 工具 eager、低频 3 工具 lazy）。6 个纯查询工具标注 `readOnlyHint=true`，4 个写/控工具标注 `readOnlyHint=false`。默认不设置 REMOTE_WS_TASK/REMOTE_WS_PROJECT/REMOTE_WS_SERVER，使用 default 下载池和 DEFAULT_SERVER，业务操作按需显式传 server/project；只有特殊隔离需要才显式设置稳定的 REMOTE_WS_TASK。用户级 env 是所有项目共享的固定值，不能当作随业务 cwd 自动切换的项目上下文。预计超过 30–60 秒的命令应使用 `job_control(action='start')` 而非依赖同步超时。移动安装目录须更新接入路径并重载客户端；不改 ~/.ssh/config，不覆盖已有配置。可通过 `scripts/init-config.sh` 在本地初始化/体检 `~/.config/remote-ws`，通过 `scripts/export-plugin.py` 导出纯净的 Antigravity 插件包。
+每个本地用户只需在用户级 MCP 或 Antigravity 插件注册一次，以 `${PLUGIN_ROOT}` 或绝对路径引用 mcp/remote_ws_mcp.py，Python args 含 -B/-u；业务项目不要求单独配置 MCP。用户级注册对所有项目全局可见，客户端可按工具粒度配置 eager/lazy（如默认 `slim-eager`：3 高频工具 eager + 11 低频工具 lazy）。7 个纯只读幂等查询工具标注 `readOnlyHint=true, idempotentHint=true`，`shell_query` 标注 `readOnlyHint=true, idempotentHint=false`（省略游标推进读取指针），6 个写/控工具标注 `readOnlyHint=false`。默认不设置 REMOTE_WS_TASK/REMOTE_WS_PROJECT/REMOTE_WS_SERVER，使用 default 下载池和 DEFAULT_SERVER，业务操作按需显式传 server/project；只有特殊隔离需要才显式设置稳定的 REMOTE_WS_TASK。用户级 env 是所有项目共享的固定值，不能当作随业务 cwd 自动切换的项目上下文。预计超过 30–60 秒的命令应使用 `job_control(action='start')` 而非依赖同步超时。移动安装目录须更新接入路径并重载客户端；不改 ~/.ssh/config，不覆盖已有配置。可通过 `scripts/init-config.sh` 在本地初始化/体检 `~/.config/remote-ws`，通过 `scripts/export-plugin.py` 导出纯净的 Antigravity 插件包。
 
 以下为用户级 MCP 注册片段（不是业务项目必需配置）：
 
@@ -88,13 +93,16 @@ MCP 进程另提供可选内置多机保活守护线程（设环境变量 `REMOT
 
 ## 内部职责与不可变兼容边界
 
-固定入口（保持路径、参数、退出码、业务 cwd 和协议）：mcp/remote_ws_mcp.py 为 stdio JSON-RPC，只往 stdout 写协议（纯本地 `initialize`/`ping`/`tools/list`/`get_guide` 主线程内联，其余阻塞/远端 `tools/call` 由懒初始化线程池并发派发，`send()` 加锁防交错，EOF 等待在途任务完成）；mcp/local_connection.py 为连接 CLI；mcp/download_worker.py <task_id> <lock_fd> 为独立本地 worker。内部模块不是新入口。所有本地 Python 调用用 -B；Shell/PowerShell 调连接 CLI 必须显式 python3 -B，不能依赖调用者环境变量。安装目录无运行时缓存；.gitattributes 维持 WSL LF、Windows CRLF。
+固定入口（保持路径、参数、退出码、业务 cwd 和协议）：mcp/remote_ws_mcp.py 为 stdio JSON-RPC，只往 stdout 写协议（纯本地 `initialize`/`ping`/`tools/list`/`get_guide` 主线程内联，其余阻塞/远端 `tools/call` 由懒初始化线程池并发派发，`send()` 加锁防交错，EOF 等待在途任务完成后再按需关闭已加载的 `remote_ws.worker_pool` 与 `remote_ws.shell_sessions`）；mcp/local_connection.py 为连接 CLI（`is_connected()` 提供仅正结果短 TTL 缓存，由 `REMOTE_WS_CONN_CACHE_SEC` 控制，默认 3 秒、0 禁用，不缓存负结果，在 `close_master`/诊断/SSH 255/保活超时时立即失效并驱逐该机空闲 worker 与交互会话）；mcp/download_worker.py <task_id> <lock_fd> 与 mcp/upload_worker.py <task_id> <lock_fd> 为独立本地 worker。内部模块不是新入口。所有本地 Python 调用用 -B；Shell/PowerShell 调连接 CLI 必须显式 python3 -B，不能依赖调用者环境变量。安装目录无运行时缓存；.gitattributes 维持 WSL LF、Windows CRLF。
 
 模块边界：
 - remote_ws/config.py：v3 解析、v1/v2 兼容、所选服务器执行上下文；validation.py：共享异常身份；paths.py：可信远端 roots/请求路径；write_guard.py：越界写启发式（不是完整 Shell 沙箱）。
-- commands.py：exec/resource_query 参数、cwd/环境/GPU 编排与结果投影；transport.py：SSH 复用、Shell/远程 Python、stdin JSON 请求、有限 stdout/stderr、超时/错误边界，不混业务定位或下载字节流。
+- commands.py：exec/resource_query 参数、cwd/环境/GPU 编排与结果投影；transport.py：SSH 复用、Shell/远程 Python（单次调用使用 `python3 -S -B -c` 跳过 `site` 与字节码）、stdin JSON 请求（经 `worker_pool` 复用或 `REMOTE_WS_WORKER_IDLE_SEC=0` 回退单次）、有限 stdout/stderr、超时/错误边界，不混业务定位或下载字节流。
+- worker_pool.py：按服务器维护有界内存持久远端 Python NDJSON 工作进程池（每机上限 3 个、LIFO 复用、无远端落盘或常驻守护，经现有 SSH ControlMaster 运行 `python3 -S -B -u -c`，按源码 SHA-256 前缀缓存编译字节码，每次请求使用全新 globals 字典隔离，空闲 `REMOTE_WS_WORKER_IDLE_SEC` 秒（默认 120、上限 3600、0 禁用池）或 stdin EOF 自动退出）；仅 `remote_json` 使用（`exec`/`download_stream` 不走池），写/停等变更操作绝不自动重试，仅只读操作在陈旧缓存 worker 执行前断连时最多重建一次。
+- shell_sessions.py / shell_tools.py：本地 PTY 交互式会话引擎与 MCP 适配（复用现有 `ssh -tt` ControlMaster，零远端部署，纯标准库，1 MiB 滚动缓冲、流式 ANSI 清理与 `alt_screen` 标记、单次 `wait_ms`/`idle_ms`/`expect` 等待、命名 `keys`、`TIOCSWINSZ`/`SIGWINCH` `resize`、密码提示检测与不回显、v3 `resolve_context` 与启发式 `write_guard`）；配额由 `REMOTE_WS_SHELL_MAX_SESSIONS`（默认 8，每机 4）和 `REMOTE_WS_SHELL_IDLE_SEC`（默认 600，限 60–3600）控制，首次 `open` 前零后台线程。
 - download_state.py：任务命名空间、本地安全路径、记录/投影、参数、本地核验、进程身份/锁；downloads.py：请求/目的地/启动取消续传及交接；download_stream.py：前缀校验、传输、checkpoint、最终发布。
-- sources/：显式组合的内存远程源码，不是部署目录；remote_common.py 提供安全源码基础。
+- upload_state.py：上传池目录（`<STATE_DIR>/uploads/<pool>/.jobs/`）、UUID 锁、原子记录/投影、`safe_local_source`（含 `~/.ssh`/`CONFIG_DIR`/伪 FS 拒绝清单）；uploads.py：上传参数校验、启动、pidfd 取消、手动续传及交接；upload_stream.py：双向 JSON+原始字节流、`verifying_local` 前缀核验、传输 checkpoint 与最终发布；独立入口 `mcp/upload_worker.py`。
+- sources/：显式组合的内存远程源码，不是部署目录（含 `sources/files.py`、`sources/jobs.py`、`sources/outline.py` 代码骨架提取、`sources/upload.py` 上传接收与原子发布）；remote_common.py 提供安全源码基础并对 `hashlib`/`codecs`/`difflib` 做懒加载代理以减少远端启动开销。
 - job_tools.py：项目范围任务编排/日志/安全停止，sources/jobs.py 组合内嵌实现；project_tools.py：init 和 project；file_tools.py：文件/下载适配；text_tools.py：搜索；guide_tools.py：按需指南。入口不复制配置、状态或 SOURCE。
 
 保留既有模块兼容导出、异常类身份和 HEADER_SOURCE/CURSOR_HELPERS/REMOTE_SOURCE 等 SOURCE 组合接口；不增加远程执行次数，不重新解释既有任务记录/游标，不自动重试不确定启动/停止。命令用户值经 stdin JSON，不拼入 Shell 源码。
@@ -102,6 +110,8 @@ MCP 进程另提供可选内置多机保活守护线程（设环境变量 `REMOT
 下载不迁移记录：<下载根>/<池名>/.jobs/<task_id>.json、<task_id>.part 保持原位置，池名默认 default，显式 TASK 才隔离。每个下载完整 UUID 使用 <task_id>.lock，不再以 active.lock 串行锁住整个池；同 TASK 可并行，不自动清理旧锁文件或既有记录。记录状态/阶段/偏移/摘要/源身份/实际服务器与 roots 快照/进程/交接字段仍可读取，内部令牌等不公开。保持原子写/fsync、每个 UUID 的非阻塞排他锁、同锁 fd 跨进程交接、启动窗口、PID 启动身份核验；取消用 pidfd，仅停核验 worker，保留部分文件，不关共享 master。新下载固定来源，续传沿用保存的服务器/路径/roots 快照，已有下载仍可查询/取消/手动续传；cancel/resume 只接受完整下载 ID，不接受前缀，默认查询不读成品，显式 verify_local 不回写。
 
 下载流 protocol=1 不变：stdin JSON 请求 operation/path/roots/offset/identity/prefix_sha256；stdout 一行 JSON 头（ok/protocol/path/identity/offset/length）＋精确 length 原始字节＋一行 JSON 尾（ok/sha256/stable）。不插日志、不解码字节或改普通 JSON 应答。整文件摘要、源稳定性和 SSH 成功退出后才无覆盖发布；失败不自动重连。仅在 worker 验证保存前缀后截未持久化尾部。
+
+上传记录位于 `<STATE_DIR>/uploads/<pool>/.jobs/`（与下载池分离，共用 `REMOTE_WS_TASK` 池名、默认 `default`），按完整 UUID 加锁 `<task_id>.lock`、原子写/fsync、pidfd 取消并保留远端同目录 `.remote-ws-upload-<task_id>.part`；上传不走持久 `worker_pool`。`upload_protocol=1` 为双向单 SSH 流：stdin 一行 JSON 头（operation/protocol/path/roots/create_parents/executable/part_name/total_size/resume）＋精确 `remaining` 原始字节＋一行 JSON 尾（sha256/stable 或 abort）；stdout 一行 Ready JSON（ok/protocol/ready/path/offset/prefix_sha256/remaining）＋一行 Final JSON（ok/protocol/published/path/size/sha256）。远端校验目标不存在、磁盘空间、`part_name` 属主/硬链接；本地核验 `prefix_sha256` 一致后才续传，最终 `fchmod`（`0755`/`0644`）＋`fsync`＋`os.link` 无覆盖发布并清理 `.part`。
 
 任务保留 job-v2 头、旧日志只读识别、任务 ID 退出标记、PID/属主/启动时钟/服务器启动标识/进程组/会话核验和 pidfd 安全停止；无安全支持时报限制，不退回猜 PID。tail 仍用现有紧凑游标编码、服务器/路径/文件身份/偏移/过滤绑定及续读边界，不重新解释旧游标。下载和任务的底层安全/协议不因默认摘要缩小而变化。
 

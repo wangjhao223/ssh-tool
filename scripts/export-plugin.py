@@ -44,6 +44,10 @@ LAZY_ONLY_TOOLS = (
     "connection_query",
     "download_query",
     "download_control",
+    "upload_query",
+    "upload_control",
+    "shell_query",
+    "shell_control",
 )
 ALL_TOOLS = CORE_EAGER_TOOLS + LAZY_ONLY_TOOLS
 ALLOWED_PLUGIN_FIELDS = {
@@ -254,7 +258,7 @@ def verify_bundle(bundle_dir: Path, include_hook: bool) -> dict:
         if resps[0]["result"]["serverInfo"]["version"] != server_version:
             raise RuntimeError("MCP initialize version mismatch")
         tools = resps[1]["result"]["tools"]
-        if len(tools) != 10 or {t["name"] for t in tools} != set(ALL_TOOLS):
+        if len(tools) != 14 or {t["name"] for t in tools} != set(ALL_TOOLS):
             raise RuntimeError(f"Unexpected tool set: {[t['name'] for t in tools]}")
         if any("annotations" not in t for t in tools):
             raise RuntimeError("One or more tools are missing MCP annotations")
@@ -262,8 +266,8 @@ def verify_bundle(bundle_dir: Path, include_hook: bool) -> dict:
         if guide_res.get("isError"):
             raise RuntimeError(f"get_guide index failed: {guide_res}")
         guide_topics = json.loads(guide_res["content"][0]["text"])["topics"]
-        if len(guide_topics) != 8:
-            raise RuntimeError(f"Expected 8 guide topics, got {len(guide_topics)}")
+        if len(guide_topics) != 10:
+            raise RuntimeError(f"Expected 10 guide topics, got {len(guide_topics)}")
 
     if any("__pycache__" in dirs for _, dirs, _ in os.walk(bundle_dir)):
         raise RuntimeError("Verification generated __pycache__ inside bundle")
@@ -392,7 +396,7 @@ def parse_args(argv=None):
         "--tool-profile",
         choices=("slim-eager", "core-eager", "all-eager", "lazy"),
         default="slim-eager",
-        help="MCP tool eager/lazy profile (default: slim-eager: 3 hot tools eager + 7 lazy).",
+        help="MCP tool eager/lazy profile (default: slim-eager: 3 hot tools eager + 11 lazy).",
     )
     gui = parser.add_mutually_exclusive_group()
     gui.add_argument("--wsl-gui", dest="wsl_gui", action="store_true", default=True,

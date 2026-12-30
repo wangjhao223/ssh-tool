@@ -43,10 +43,35 @@ def operation(a):
     if op == 'list':
         fd = directory(p)
         try:
-            if any(under(p, r) for r in roots[2:]) and os.fstat(fd).st_uid != os.getuid():
+            in_tmp = any(under(p, r) for r in roots[2:])
+            if in_tmp and os.fstat(fd).st_uid != os.getuid():
                 raise ValueError('临时目录不属于当前服务器用户')
             names = sorted(os.listdir(fd))
             offset, limit = a['offset'], a['limit']
+            compact = a.get('compact', True)
+            if compact:
+                lines = []
+                used = 0
+                for name in names[offset:offset + limit]:
+                    s = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    qname = json.dumps(name, ensure_ascii=False)
+                    if in_tmp and s.st_uid != os.getuid():
+                        line = f'restricted {qname}\n'
+                    elif stat.S_ISLNK(s.st_mode):
+                        line = f'link {qname}\n'
+                    elif stat.S_ISDIR(s.st_mode):
+                        line = f'dir {qname}\n'
+                    elif stat.S_ISREG(s.st_mode):
+                        line = f'file {qname} {s.st_size}\n'
+                    else:
+                        line = f'other {qname}\n'
+                    cost = len(json.dumps(line, ensure_ascii=False))
+                    if used + cost > CAP - 2000:
+                        break
+                    lines.append(line)
+                    used += cost
+                nxt = offset + len(lines)
+                return dict(path=p, index=''.join(lines), total=len(names), next_offset=nxt if nxt < len(names) else None)
             entries = []
             used = 0
             for name in names[offset:offset + limit]:
@@ -56,7 +81,7 @@ def operation(a):
                 if kind != 'directory':
                     item['size'] = s.st_size
                 item['modified_time'] = int(s.st_mtime)
-                if any(under(p, r) for r in roots[2:]) and s.st_uid != os.getuid():
+                if in_tmp and s.st_uid != os.getuid():
                     item = dict(name=name, type='restricted')
                 cost = len(json.dumps(item, ensure_ascii=False))
                 if used + cost > CAP - 2000:

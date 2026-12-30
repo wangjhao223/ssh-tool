@@ -2,7 +2,7 @@
 
 本目录是 wjh 的共享工具安装目录，运行时只读，不是业务工作区。本地是 WSL，不是服务器；远程操作只用 remote-ws MCP，不用本地 Bash 代替。
 
-当前为 0.21.0，仅公开 10 工具：`get_guide`、`connection_query`、`resource_query`、`exec`、`job_query`、`job_control`、`file_query`、`workspace_write`、`download_query`、`download_control`（含 MCP 标准只读/写 `annotations` 与并发请求派发）；旧公开名不注册，也不是隐藏别名。v3 配置中全局文件只选择默认服务器，每台服务器独立提供完整 roots/Conda，不共享或继承执行配置。
+当前为 0.22.0，仅公开 14 工具：`get_guide`、`connection_query`、`resource_query`、`exec`、`job_query`、`job_control`、`file_query`、`workspace_write`、`download_query`、`download_control`、`upload_query`、`upload_control`、`shell_query`、`shell_control`（含 MCP 标准只读/写 `annotations` 与并发请求派发）；旧公开名不注册，也不是隐藏别名。v3 配置中全局文件只选择默认服务器，每台服务器独立提供完整 roots/Conda，不共享或继承执行配置。
 
 ## 操作与安全
 

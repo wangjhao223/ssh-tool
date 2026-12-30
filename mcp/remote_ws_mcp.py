@@ -11,7 +11,7 @@ from remote_ws.schemas import (
 )
 
 SERVER_NAME = "remote-ws"
-SERVER_VERSION = "0.21.0"
+SERVER_VERSION = "0.22.0"
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 READ_ONLY_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
@@ -23,18 +23,22 @@ TOOL_ANNOTATIONS = {
     "job_query": READ_ONLY_ANNOTATIONS,
     "file_query": READ_ONLY_ANNOTATIONS,
     "download_query": READ_ONLY_ANNOTATIONS,
+    "upload_query": READ_ONLY_ANNOTATIONS,
+    "shell_query": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False},
     "exec": WRITE_ANNOTATIONS,
     "job_control": WRITE_ANNOTATIONS,
     "workspace_write": WRITE_ANNOTATIONS,
     "download_control": WRITE_ANNOTATIONS,
+    "upload_control": WRITE_ANNOTATIONS,
+    "shell_control": WRITE_ANNOTATIONS,
 }
 
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIME_LOADED = False
 _LAZY_EXPORTS = frozenset({
     "subprocess", "uuid", "local_connection", "file_tools", "job_tools", "guide_tools",
-    "text_tools", "project_tools", "commands", "config", "transport",
-    "write_guard", "ToolError",
+    "text_tools", "project_tools", "shell_tools", "commands", "config", "transport",
+    "uploads", "write_guard", "ToolError",
     "CONNECT_SCRIPT", "HOST_PREFIX", "MAX_OUTPUT", "LimitedText", "bounded_run",
     "connect_cmd", "fmt_result", "not_connected_hint", "truncate",
     "DEFAULTS", "GPU_SCRIPT", "NAME_RE", "conf", "confirm_text", "default_server",
@@ -57,10 +61,12 @@ def _load_runtime():
         import guide_tools as _guide_tools
         import text_tools as _text_tools
         import project_tools as _project_tools
+        import shell_tools as _shell_tools
         from remote_ws import (
             commands as _commands,
             config as _config,
             transport as _transport,
+            uploads as _uploads,
             write_guard as _write_guard,
         )
         from remote_ws.validation import ToolError as _ToolError
@@ -73,9 +79,11 @@ def _load_runtime():
             "guide_tools": _guide_tools,
             "text_tools": _text_tools,
             "project_tools": _project_tools,
+            "shell_tools": _shell_tools,
             "commands": _commands,
             "config": _config,
             "transport": _transport,
+            "uploads": _uploads,
             "write_guard": _write_guard,
             "ToolError": _ToolError,
             "CONNECT_SCRIPT": _transport.CONNECT_SCRIPT,
@@ -318,6 +326,26 @@ def t_download_control(args):
     return file_tools.download_control(args)
 
 
+def t_upload_query(args):
+    _load_runtime()
+    return uploads.upload_query(args)
+
+
+def t_upload_control(args):
+    _load_runtime()
+    return uploads.upload_control(args)
+
+
+def t_shell_query(args):
+    _load_runtime()
+    return shell_tools.shell_query(args)
+
+
+def t_shell_control(args):
+    _load_runtime()
+    return shell_tools.shell_control(args)
+
+
 def t_get_guide(args):
     _load_runtime()
     return guide_tools.get_guide(args)
@@ -333,6 +361,10 @@ _TOOL_HANDLERS = {
     "workspace_write": t_workspace_write,
     "download_query": t_download_query,
     "download_control": t_download_control,
+    "upload_query": t_upload_query,
+    "upload_control": t_upload_control,
+    "shell_query": t_shell_query,
+    "shell_control": t_shell_control,
     "get_guide": t_get_guide,
 }
 TOOLS = [(name, _TOOL_HANDLERS[name], description, schema)
@@ -482,6 +514,18 @@ def main():
             keepalive_stop.set()
         if executor is not None:
             executor.shutdown(wait=True)
+        worker_pool = sys.modules.get("remote_ws.worker_pool")
+        if worker_pool is not None:
+            try:
+                worker_pool.shutdown_all()
+            except Exception:  # noqa: BLE001
+                pass
+        shell_mod = sys.modules.get("remote_ws.shell_sessions")
+        if shell_mod is not None:
+            try:
+                shell_mod.shutdown_all()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 if __name__ == "__main__":
